@@ -413,9 +413,27 @@ function readBody(req) {
   });
 }
 
+/* The four screens plus their two assets. Only these names are ever served over
+ * HTTP — server.js, engine.js and config.js can never be fetched. */
+const SERVABLE = new Set(['index.html', 'player.html', 'admin.html', 'board.html',
+                          'style.css', 'common.js', 'favicon.ico']);
+
+/* Look in ./public first, then alongside server.js. This means the app works whether
+ * the page files live in a public/ folder or sit flat next to the code — so an upload
+ * that loses the folder structure still runs. */
+function resolveAsset(file) {
+  const name = path.basename(file);
+  if (!SERVABLE.has(name)) return null;
+  for (const dir of [PUBLIC, __dirname]) {
+    const p = path.join(dir, name);
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
 function serveFile(res, file) {
-  const p = path.join(PUBLIC, file);
-  if (!p.startsWith(PUBLIC) || !fs.existsSync(p)) return send(res, 404, 'Not found', 'text/plain');
+  const p = resolveAsset(file);
+  if (!p) return send(res, 404, 'Not found', 'text/plain');
   send(res, 200, fs.readFileSync(p), MIME[path.extname(p)] || 'application/octet-stream');
 }
 
@@ -549,6 +567,9 @@ function lanIPs() {
   return out;
 }
 
+const missing = ['index.html', 'player.html', 'admin.html', 'board.html', 'style.css', 'common.js']
+  .filter((f) => !resolveAsset(f));
+
 server.listen(PORT, () => {
   const ips = lanIPs();
   console.log('');
@@ -567,6 +588,11 @@ server.listen(PORT, () => {
     console.log('   No LAN address found — connect this machine to the venue Wi-Fi.');
   }
   console.log('');
+  if (missing.length) {
+    console.log('   !! MISSING PAGE FILES: ' + missing.join(', '));
+    console.log('   !! Put them either in a public/ folder or next to server.js.');
+    console.log('');
+  }
   console.log('   State auto-saves to game-state.json (delete it to wipe the game)');
   console.log('');
 });
