@@ -1,0 +1,328 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Southern Ledger — Council Table</title><link rel="stylesheet" href="style.css">
+<style>
+  .layout{display:grid;grid-template-columns:1.35fr .9fr;gap:16px;align-items:start}
+  @media(max-width:1000px){.layout{grid-template-columns:1fr}}
+  .submit-bar{position:sticky;bottom:0;background:linear-gradient(180deg,rgba(13,9,6,0),var(--sand-0) 32%);
+              padding:16px 0 8px;margin-top:6px}
+  .locked-note{border:1px dashed var(--line);border-radius:10px;padding:22px;text-align:center;color:var(--ink-dim)}
+  .trail{font-size:13px}
+  .trail .t-row{display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--line-soft)}
+  .trail .t-row:last-child{border:0}
+  .trail .t-row span:last-child{font-family:var(--mono)}
+  .pillar{margin-bottom:11px}
+  .pillar .spread{margin-bottom:5px;font-size:13px}
+  .big-score{font-family:var(--serif);font-size:3.1rem;line-height:1;color:var(--sun-hot)}
+  #notes{min-height:150px;font-family:var(--mono);font-size:13px}
+  .rank-me{background:rgba(232,161,60,.1) !important}
+</style></head><body>
+<div id="mast"></div>
+<div class="wrap">
+  <div id="raven" class="raven" style="margin-bottom:16px"></div>
+  <div class="layout">
+    <div>
+      <div class="card" id="levers-card">
+        <div class="card-head">
+          <h2>Instruments of Policy</h2>
+          <span class="pill" id="submit-pill">Not submitted</span>
+        </div>
+        <div id="levers"></div>
+        <div class="submit-bar" id="submit-bar">
+          <button class="primary wide" id="submit" style="padding:13px">Seal &amp; Submit to the Council</button>
+          <div class="tiny center" style="margin-top:9px">
+            Settings save as you move them. Sealing tells the Council you are done.
+          </div>
+        </div>
+      </div>
+      <div class="card" id="results-card" style="display:none"></div>
+    </div>
+
+    <div>
+      <div class="card">
+        <div class="card-head"><h3>State of the Realm</h3><span class="tiny" id="asof"></span></div>
+        <div class="metrics" id="metrics"></div>
+      </div>
+      <div class="card">
+        <h3>Scratch Ledger</h3>
+        <div class="tiny" style="margin-bottom:8px">Private to your team · saved automatically</div>
+        <textarea id="notes" placeholder="Round 1 · tithe 25 → treasury +55M&#10;If we cut rates 2pts, expect growth +0.9 but prices…"></textarea>
+      </div>
+      <div class="card" id="standings-card" style="display:none">
+        <h3>Standings</h3>
+        <table><tbody id="standings"></tbody></table>
+      </div>
+      <div class="card">
+        <h3>Ravens from the Realm</h3>
+        <div id="news"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="common.js"></script>
+<script>
+const token = localStorage.getItem('sl_token');
+if (!token) location.href = '/';
+
+let V = null;              // latest server view
+let dirty = false;         // local slider changes not yet pushed
+let localDecisions = null;
+let leversBuilt = '';      // signature of the lever set currently rendered
+
+document.body.insertAdjacentHTML('afterbegin', '');
+$('#mast').innerHTML = masthead('The Southern Ledger', localStorage.getItem('sl_name') || 'Advisor',
+  `<div class="row" style="gap:14px">
+     <div class="center"><div class="tiny">Round</div><div class="clock" id="m-round">—</div></div>
+     <div class="center"><div class="tiny">Window</div><div class="clock" id="m-clock">—:—</div></div>
+     <span class="pill" id="m-phase">—</span>
+     <button class="ghost sm" id="leave">Leave</button>
+   </div>`);
+
+$('#leave').onclick = () => { if (confirm('Leave the table? You can rejoin with your access code.')) { localStorage.removeItem('sl_token'); location.href='/'; } };
+
+/* ---- lever descriptions ------------------------------------------------ */
+const NOTE = {
+  rate:    'Borrowing costs for merchants and trade guilds. Lower rates stimulate trade but feed inflation; higher rates cool prices and contract output.',
+  tax:     'Direct tithe on citizens and farmers. Fills the treasury quickly, but drains spending power and goodwill.',
+  tariff:  'Levied on foreign ships at the port. Quick revenue — but merchant fleets will sail for rival markets, and imported goods cost more.',
+  spend:   'Irrigation, specialised production and coastal defence. Drives growth; overspend and the Iron Bank comes calling.',
+  milShare:'How much of your spending goes to the fleet and the host rather than to public works and granaries.',
+  draft:   'Farm labour taken into the army. Raises war readiness sharply — and empties the fields, spiking bread prices.',
+};
+
+/* ---- render ------------------------------------------------------------ */
+function renderMast() {
+  const m = V.meta;
+  $('#m-round').textContent = m.round ? m.round + '/' + m.totalRounds : '—';
+  const c = $('#m-clock'); const t = m.timeLeft;
+  c.textContent = m.paused ? 'HELD' : fmt.clock(t);
+  c.className = 'clock' + (t!=null && t<60000 ? ' crit' : t!=null && t<300000 ? ' warn' : '');
+  const p = $('#m-phase');
+  p.textContent = PHASE_LABEL[m.phase] || m.phase;
+  p.className = 'pill ' + (m.phase==='decision' ? 'live' : m.phase==='locked' ? 'hot' : m.phase==='finished' ? 'gold' : '');
+}
+
+function renderRaven() {
+  const m = V.meta;
+  if (!m.round || !m.shock) {
+    $('#raven').innerHTML = `<div class="tiny">Awaiting the Council</div>
+      <p>Take your seat. The first ledger opens when the Council calls the session to order.</p>`;
+    return;
+  }
+  $('#raven').innerHTML = `<div class="tiny">Round ${m.round} · ${m.shock.name}</div><p>${esc(m.shock.headline)}</p>`;
+}
+
+function renderMetrics() {
+  const s = V.team.state, h = V.history || [];
+  const prev = h.length >= 2 ? h[h.length-2].closing : null;
+  const showDelta = V.meta.phase === 'results' || V.meta.phase === 'finished';
+  const rows = [
+    ['Output (GDP)', fmt.n(s.gdp,1), prev ? s.gdp-prev.gdp : null, false],
+    ['Treasury',     fmt.gold(s.treasury), prev ? s.treasury-prev.treasury : null, false],
+    ['Iron Bank Debt', fmt.gold(s.debt), prev ? s.debt-prev.debt : null, true],
+    ['Inflation',    fmt.pct(s.inflation), prev ? s.inflation-prev.inflation : null, true],
+    ['Citizen Approval', fmt.n(s.approval,0), prev ? s.approval-prev.approval : null, false],
+    ['Grain Stocks', fmt.n(s.food,0), prev ? s.food-prev.food : null, false],
+    ['Fleet & Defence', fmt.n(s.fleet,0), prev ? s.fleet-prev.fleet : null, false],
+  ];
+  if (V.meta.round >= 3) rows.push(['War Readiness', fmt.n(s.readiness,0), prev ? s.readiness-prev.readiness : null, false]);
+
+  $('#metrics').innerHTML = rows.map(([k,v,d,inv]) => `
+    <div class="metric"><div class="k">${k}</div><div class="v">${v}</div>
+    ${showDelta && d!=null ? `<div class="d ${deltaClass(d,inv)}">${fmt.signed(d)}</div>` : '<div class="d flat">—</div>'}</div>`).join('');
+
+  const approvalLow = s.approval < 40;
+  $('#asof').textContent = approvalLow ? 'CIVIL UNREST' : (V.meta.round ? 'after round ' + (V.history.length) : 'opening');
+  $('#asof').style.color = approvalLow ? 'var(--blood-hot)' : '';
+}
+
+function buildLevers() {
+  const m = V.meta, round = m.round || 1;
+  const active = Object.entries(m.levers).filter(([k,L]) => L.rounds.includes(round));
+  const sig = round + '|' + active.map(([k])=>k).join(',');
+  if (sig === leversBuilt) return;
+  leversBuilt = sig;
+
+  $('#levers').innerHTML = active.map(([key,L]) => `
+    <div class="lever" data-k="${key}">
+      <div class="lever-head">
+        <span class="lever-name">${L.label}</span>
+        <span class="lever-val" id="v-${key}">—</span>
+      </div>
+      <div class="lever-note">${NOTE[key]||''}</div>
+      <input type="range" id="s-${key}" min="${L.min}" max="${L.max}" step="${L.step}">
+      <div class="scale"><span>${L.min}${L.unit}</span><span class="faint">neutral ${L.neutral}${L.unit}</span><span>${L.max}${L.unit}</span></div>
+    </div>`).join('');
+
+  for (const [key,L] of active) {
+    const s = $('#s-'+key);
+    s.addEventListener('input', () => {
+      localDecisions[key] = Number(s.value);
+      paintLever(key, L);
+      dirty = true;
+      queuePush(false);
+    });
+  }
+}
+
+function paintLever(key, L) {
+  const s = $('#s-'+key); if (!s) return;
+  const v = localDecisions[key];
+  s.value = v;
+  s.style.setProperty('--pct', ((v - L.min) / (L.max - L.min) * 100) + '%');
+  $('#v-'+key).textContent = (L.step < 1 ? v.toFixed(1) : v) + L.unit;
+}
+
+function renderLevers() {
+  const m = V.meta;
+  const open = m.phase === 'decision';
+  buildLevers();
+  for (const [key,L] of Object.entries(m.levers)) {
+    if (!L.rounds.includes(m.round || 1)) continue;
+    paintLever(key, L);
+    const s = $('#s-'+key); if (s) s.disabled = !open;
+  }
+  $('#submit').disabled = !open || V.team.submitted;
+  $('#submit').textContent = V.team.submitted ? 'Sealed — you may still adjust' : 'Seal & Submit to the Council';
+  const pill = $('#submit-pill');
+  pill.textContent = V.team.submitted ? 'Sealed' : open ? 'Not submitted' : 'Window closed';
+  pill.className = 'pill ' + (V.team.submitted ? 'live' : open ? '' : 'hot');
+  $('#submit-bar').style.display = open ? '' : 'none';
+
+  const card = $('#levers-card');
+  let note = $('#lock-note');
+  if (!open && m.phase !== 'lobby') {
+    if (!note) { note = el('div','locked-note'); note.id='lock-note'; card.appendChild(note); }
+    note.textContent = m.phase === 'locked'
+      ? 'The window has closed. The engine is casting the accounts of the realm — results shortly.'
+      : 'The window is closed. Await the Council to open the next round.';
+  } else if (note) note.remove();
+}
+
+function renderResults() {
+  const card = $('#results-card');
+  const showing = (V.meta.phase === 'results' || V.meta.phase === 'finished') && V.results;
+  card.style.display = showing ? '' : 'none';
+  if (!showing) return;
+
+  const R = V.results, sc = V.score, d = R.detail;
+  const isFinal = V.meta.phase === 'finished';
+
+  const trailBlock = (title, rows, unit) => `
+    <div><div class="tiny" style="margin-bottom:7px">${title}</div><div class="trail">
+      ${rows.map(r => `<div class="t-row"><span>${r.label}</span>
+        <span class="${r.value>0?'up':'down'}">${fmt.signed(r.value,2)}${unit}</span></div>`).join('') || '<div class="faint">no material effects</div>'}
+    </div></div>`;
+
+  const pillarNames = { growth:'Real Economic Growth', approval:'Citizen Approval', fiscal:'Fiscal Health',
+                        inflation:'Price Stability', readiness:'War Preparedness' };
+
+  card.innerHTML = `
+    <div class="card-head">
+      <h2>${isFinal ? 'The Final Reckoning' : 'Round ' + R.round + ' — The Accounts'}</h2>
+      <span class="pill gold">Rank ${V.team.rank} of ${V.team.totalTeams}</span>
+    </div>
+
+    <div class="spread" style="margin-bottom:18px">
+      <div>
+        <div class="tiny">Composite Score</div>
+        <div class="big-score">${fmt.n(sc.composite,1)}</div>
+        ${sc.unrest ? '<div class="pill hot" style="margin-top:6px">Civil unrest — 15% penalty applied</div>' : ''}
+      </div>
+      <div style="text-align:right">
+        <div class="tiny">Real Growth This Round</div>
+        <div class="big-score ${d.growth>0?'up':'down'}">${fmt.signed(d.growth,1)}%</div>
+      </div>
+    </div>
+
+    <div style="margin-bottom:20px">
+      ${Object.entries(sc.pillars).filter(([k]) => sc.weights[k] > 0).map(([k,v]) => `
+        <div class="pillar">
+          <div class="spread"><span>${pillarNames[k]} <span class="faint">· weight ${Math.round(sc.weights[k]*100)}%</span></span>
+            <span class="mono">${fmt.n(v,1)}</span></div>
+          <div class="bar"><i style="width:${v}%"></i></div>
+        </div>`).join('')}
+    </div>
+
+    <div class="grid2" style="margin-bottom:16px">
+      ${trailBlock('How growth was built', d.trail.growth, '%')}
+      ${trailBlock('How prices moved', d.trail.inflation, '%')}
+      ${trailBlock('How the people judged you', d.trail.approval, ' pts')}
+      ${trailBlock('The treasury ledger', d.trail.treasury, 'M')}
+    </div>
+
+    <div class="metrics">
+      <div class="metric"><div class="k">Customs Revenue</div><div class="v">${fmt.gold(d.customsRevenue)}</div>
+        <div class="d faint">${fmt.n(d.merchantFlight,0)}% of fleets bypassed the port</div></div>
+      <div class="metric"><div class="k">Tithe Revenue</div><div class="v">${fmt.gold(d.titheRevenue)}</div><div class="d faint">from the population</div></div>
+      <div class="metric"><div class="k">Iron Bank Interest</div><div class="v">${fmt.gold(d.interest)}</div>
+        <div class="d ${d.newBorrowing>0?'down':'faint'}">${d.newBorrowing>0 ? 'borrowed '+fmt.gold(d.newBorrowing)+' this round' : 'no new borrowing'}</div></div>
+    </div>`;
+}
+
+function renderStandings() {
+  const card = $('#standings-card');
+  if (!V.standings) { card.style.display='none'; return; }
+  card.style.display = '';
+  $('#standings').innerHTML = V.standings.map(s => `
+    <tr class="${s.name===V.team.name?'rank-me':''}">
+      <td style="width:34px" class="mono faint">${s.rank}</td>
+      <td>${esc(s.name)}</td>
+      <td class="num">${fmt.n(s.composite,1)}</td>
+    </tr>`).join('');
+}
+
+function renderNews() {
+  $('#news').innerHTML = V.meta.news.length
+    ? V.meta.news.map(n => `<div class="news-item"><span class="when">${fmt.ago(n.at)}</span>${esc(n.text)}</div>`).join('')
+    : '<div class="faint">No word from the realm yet.</div>';
+}
+
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+/* ---- sync -------------------------------------------------------------- */
+let pushTimer = null, lastPhase = null;
+function queuePush(submit) {
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(async () => {
+    try {
+      await post('/api/decide', { token, decisions: localDecisions, notes: $('#notes').value, submit: !!submit });
+      dirty = false;
+      if (submit) toast('Sealed and delivered to the Council.');
+    } catch (e) { if (submit) toast(e.message, true); }
+  }, submit ? 0 : 500);
+}
+
+$('#submit').onclick = () => queuePush(true);
+$('#notes').addEventListener('input', () => { dirty = true; queuePush(false); });
+
+async function refresh() {
+  const v = await api('/api/player?token=' + encodeURIComponent(token));
+  const phaseChanged = lastPhase !== v.meta.phase;
+  V = v;
+  if (!localDecisions || phaseChanged) localDecisions = Object.assign({}, v.team.decisions);
+  else if (!dirty) localDecisions = Object.assign({}, v.team.decisions);
+  if (document.activeElement !== $('#notes')) $('#notes').value = v.team.notes || '';
+
+  renderMast(); renderRaven(); renderMetrics(); renderLevers();
+  renderResults(); renderStandings(); renderNews();
+
+  if (phaseChanged && lastPhase !== null) {
+    if (v.meta.phase === 'decision') toast('Round ' + v.meta.round + ' is open — the floor is yours.');
+    if (v.meta.phase === 'locked')   toast('Time. Sliders are locked.');
+    if (v.meta.phase === 'results')  toast('The accounts are cast.');
+  }
+  lastPhase = v.meta.phase;
+}
+
+/* local clock ticks between polls so the countdown is smooth */
+setInterval(() => {
+  if (V && V.meta.timeLeft != null && !V.meta.paused) {
+    V.meta.timeLeft = Math.max(0, V.meta.timeLeft - 1000);
+    renderMast();
+  }
+}, 1000);
+
+poll(refresh, 2000);
+</script></body></html>

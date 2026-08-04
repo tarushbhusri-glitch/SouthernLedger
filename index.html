@@ -1,0 +1,52 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Southern Ledger — Enter</title><link rel="stylesheet" href="style.css">
+<style>
+  .gate{max-width:460px;margin:9vh auto;padding:0 20px}
+  .gate .card{padding:30px}
+  .codebox{font-family:var(--mono);font-size:1.9rem;letter-spacing:.42em;text-align:center;
+           text-transform:uppercase;padding:16px 10px 16px 20px}
+  .oath{font-family:var(--serif);font-size:1.02rem;line-height:1.65;color:var(--ink-dim);margin:0 0 22px}
+  .seal{text-align:center;margin-bottom:6px}
+  .seal svg{width:64px;height:64px}
+  .err{color:var(--blood-hot);font-size:13px;min-height:19px;margin-top:10px;text-align:center}
+  .links{margin-top:20px;text-align:center;font-size:12px}
+  .links a{color:var(--ink-faint);text-decoration:none;margin:0 9px}
+  .links a:hover{color:var(--sun)}
+</style></head><body>
+<div class="gate">
+  <div class="seal" id="seal"></div>
+  <div class="center" style="margin-bottom:26px">
+    <div class="tiny" style="color:var(--sun)">Axentia '26 · Economis</div>
+    <h1 class="serif" style="font-size:2.1rem;margin:7px 0 5px">The Southern Ledger</h1>
+    <div class="dim" style="font-size:13px">House Martell of Sunspear · The Southern Territory</div>
+  </div>
+  <div class="card">
+    <p class="oath">The ruling council has summoned its economic advisors. Present the access code granted to your delegation.</p>
+    <form id="f">
+      <input class="codebox" id="code" maxlength="5" autocomplete="off" autocapitalize="characters"
+             spellcheck="false" placeholder="·····" required>
+      <div class="err" id="err"></div>
+      <button class="primary wide" style="margin-top:14px;padding:13px">Take Your Seat</button>
+    </form>
+    <div class="links"><a href="/board">Projector view</a>·<a href="/admin">Council control</a></div>
+  </div>
+</div>
+<script src="common.js"></script>
+<script>
+$('#seal').innerHTML = SIGIL.replace('class="sigil"','style="width:64px;height:64px"');
+const saved = localStorage.getItem('sl_token');
+if (saved) location.href = '/play';
+
+$('#code').addEventListener('input', e => e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,''));
+$('#f').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('#err').textContent = '';
+  try {
+    const r = await post('/api/join', { code: $('#code').value });
+    localStorage.setItem('sl_token', r.token);
+    localStorage.setItem('sl_name', r.name);
+    location.href = '/play';
+  } catch (err) { $('#err').textContent = err.message; $('#code').select(); }
+});
+</script></body></html>

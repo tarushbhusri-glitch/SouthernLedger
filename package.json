@@ -1,0 +1,9 @@
+{
+  "name": "southern-ledger",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The Southern Ledger — macroeconomic strategy simulation for Axentia '26",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=16" }
+}

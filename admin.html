@@ -1,0 +1,362 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Southern Ledger — Council Control</title><link rel="stylesheet" href="style.css">
+<style>
+  .wrap{max-width:1560px}
+  .layout{display:grid;grid-template-columns:300px 1fr;gap:16px;align-items:start}
+  @media(max-width:1180px){.layout{grid-template-columns:1fr}}
+  .step{display:flex;gap:10px;align-items:flex-start;padding:11px 0;border-bottom:1px solid var(--line-soft)}
+  .step:last-child{border:0}
+  .step .n{width:22px;height:22px;flex:none;border-radius:50%;background:var(--sand-3);border:1px solid var(--line);
+           font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;color:var(--ink-faint)}
+  .step.on .n{background:var(--sun);color:#241505;border-color:var(--sun)}
+  .step.done .n{background:#3b4f28;color:#c3e39a;border-color:#4f6a36}
+  .code{font-family:var(--mono);font-size:15px;letter-spacing:.16em;color:var(--sun-hot)}
+  .teamrow td{font-size:13px}
+  .mini{font-family:var(--mono);font-size:11.5px;color:var(--ink-dim)}
+  .gate{max-width:380px;margin:14vh auto}
+  dialog{background:var(--sand-2);color:var(--ink);border:1px solid var(--line);border-radius:12px;
+         padding:22px;max-width:560px;width:94%}
+  dialog::backdrop{background:rgba(0,0,0,.7)}
+  .shock-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px}
+  .qbtn{display:flex;flex-direction:column;gap:2px;align-items:flex-start;text-align:left;padding:11px 13px}
+  .qbtn small{font-weight:400;color:var(--ink-faint);font-size:11px}
+  .warnbox{border:1px solid #6d3025;background:rgba(184,64,46,.1);border-radius:9px;padding:11px 13px;font-size:13px;margin-bottom:12px}
+</style></head><body>
+
+<div id="gate" class="gate">
+  <div class="card">
+    <h2 class="center">Council Control</h2>
+    <form id="lf"><label class="field"><span>Password</span><input type="password" id="pw" autofocus></label>
+    <button class="primary wide">Enter</button><div class="err center" id="lerr" style="color:var(--blood-hot);font-size:13px;margin-top:9px"></div></form>
+  </div>
+</div>
+
+<div id="app" class="hidden">
+<div id="mast"></div>
+<div class="wrap">
+  <div class="layout">
+
+    <!-- ============ LEFT: RUN CONTROL ============ -->
+    <div>
+      <div class="card">
+        <div class="card-head"><h3>Run of Play</h3><span class="pill" id="phase-pill">—</span></div>
+        <div id="steps"></div>
+        <div style="margin-top:14px" id="primary-actions"></div>
+      </div>
+
+      <div class="card">
+        <h3>Clock</h3>
+        <div class="spread" style="margin-bottom:12px">
+          <div class="clock" id="clock" style="font-size:2.3rem">—:—</div>
+          <div class="row" style="gap:6px">
+            <button class="sm" id="pause">Hold</button>
+            <button class="sm" onclick="act('addTime',{minutes:5})">+5m</button>
+            <button class="sm" onclick="act('addTime',{minutes:-5})">−5m</button>
+          </div>
+        </div>
+        <div class="tiny">Window auto-locks at zero. "Hold" freezes it for announcements.</div>
+      </div>
+
+      <div class="card">
+        <h3>Send a Raven</h3>
+        <textarea id="newstext" rows="3" placeholder="A merchant convoy from Volantis makes port unexpectedly…"></textarea>
+        <button class="wide" style="margin-top:9px" id="sendnews">Broadcast to all teams</button>
+        <div class="tiny" style="margin:14px 0 7px">Quick events</div>
+        <div id="quick"></div>
+      </div>
+
+      <div class="card">
+        <h3>Export &amp; Reset</h3>
+        <button class="wide" id="csv">Download results CSV</button>
+        <button class="wide ghost" style="margin-top:8px" id="json">Download backup / full JSON</button>
+
+        <div class="tiny" style="margin:16px 0 7px">Restore from a backup</div>
+        <div class="warnbox" id="backup-nudge" style="display:none"></div>
+        <input type="file" id="restorefile" accept=".json" style="padding:7px">
+        <button class="wide" style="margin-top:8px" id="restore">Restore this backup</button>
+
+        <button class="wide danger" style="margin-top:16px" id="reset">Wipe game &amp; start over</button>
+      </div>
+    </div>
+
+    <!-- ============ RIGHT: TEAMS ============ -->
+    <div>
+      <div class="card">
+        <div class="card-head">
+          <h3>Delegations <span class="faint" id="tcount"></span></h3>
+          <div class="row" style="gap:8px">
+            <input id="newteams" placeholder="Team names, comma separated — or leave blank" style="width:330px">
+            <input id="newcount" type="number" min="1" max="40" value="10" style="width:72px">
+            <button class="primary sm" id="addteams">Create</button>
+          </div>
+        </div>
+        <div id="noteams" class="faint center hidden" style="padding:26px">
+          No delegations yet. Create them, then read the access codes out to the room.
+        </div>
+        <div style="overflow-x:auto"><table id="ttable">
+          <thead><tr>
+            <th>Team</th><th>Code</th><th>Status</th>
+            <th class="num">Rate</th><th class="num">Tithe</th><th class="num">Tariff</th>
+            <th class="num">Spend</th><th class="num">Mil%</th><th class="num">Draft</th>
+            <th class="num">GDP</th><th class="num">Gold</th><th class="num">Debt</th>
+            <th class="num">Infl</th><th class="num">Appr</th><th class="num">Grain</th><th class="num">Ready</th>
+            <th class="num">Score</th><th></th>
+          </tr></thead><tbody id="tbody"></tbody>
+        </table></div>
+      </div>
+
+      <div class="grid2">
+        <div class="card">
+          <h3>Scenario Shocks</h3>
+          <div class="tiny" style="margin-bottom:11px">Override the scripted scenario before opening a round.</div>
+          <div id="shocks"></div>
+        </div>
+        <div class="card">
+          <h3>Broadcast Log</h3>
+          <div id="news" style="max-height:340px;overflow:auto"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+
+<dialog id="editdlg"><form method="dialog" id="editform"></form></dialog>
+
+<script src="common.js"></script>
+<script>
+let TOK = localStorage.getItem('sl_admin') || null;
+let A = null, lastClock = null;
+
+/* ---- auth -------------------------------------------------------------- */
+$('#lf').onsubmit = async e => {
+  e.preventDefault();
+  try { const r = await post('/api/admin/login', { password: $('#pw').value });
+        TOK = r.token; localStorage.setItem('sl_admin', TOK); start(); }
+  catch { $('#lerr').textContent = 'Not recognised by the Council.'; }
+};
+async function boot(){ if(!TOK) return; try { await api('/api/admin?token='+TOK); start(); } catch { TOK=null; localStorage.removeItem('sl_admin'); } }
+function start(){ $('#gate').classList.add('hidden'); $('#app').classList.remove('hidden'); poll(refresh, 1500); }
+
+async function act(action, payload={}) {
+  try { await post('/api/admin/act', Object.assign({ token: TOK, action }, payload)); await refresh(); }
+  catch (e) { toast(e.message, true); }
+}
+window.act = act;
+
+/* ---- masthead ---------------------------------------------------------- */
+$('#mast').innerHTML = masthead('Council Control', 'Axentia \'26 · The Southern Ledger',
+  `<div class="row" style="gap:16px">
+    <div class="center"><div class="tiny">Round</div><div class="clock" id="m-round">—</div></div>
+    <div class="center"><div class="tiny">Sealed</div><div class="clock" id="m-sub">—</div></div>
+    <a class="btn" href="/board" target="_blank">Open projector ↗</a>
+   </div>`);
+
+/* ---- steps / primary actions ------------------------------------------- */
+function renderSteps() {
+  const m = A.meta, r = m.round, tot = m.totalRounds;
+  const steps = [];
+  steps.push({ t:'Create delegations & hand out codes', done: A.teams.length>0, on: A.teams.length===0 });
+  for (let i=1;i<=tot;i++) {
+    const done = A.teams.length && A.teams[0].history.some(h=>h.round===i);
+    steps.push({ t:'Round '+i+' — '+A.baseShocks[i].name, done, on: r===i && !done });
+  }
+  steps.push({ t:'Declare the winner', done: m.phase==='finished', on: r===tot && m.phase==='results' });
+  $('#steps').innerHTML = steps.map((s,i)=>`
+    <div class="step ${s.done?'done':''} ${s.on?'on':''}"><div class="n">${s.done?'✓':i+1}</div>
+    <div style="font-size:13.5px;padding-top:2px">${s.t}</div></div>`).join('');
+
+  const P = $('#primary-actions'); const ph = m.phase;
+  const sealed = A.teams.filter(t=>t.submitted).length;
+  let html = '';
+  if (A.teams.length === 0) {
+    html = `<div class="tiny center" style="padding:8px">Create delegations first →</div>`;
+  } else if (ph==='lobby' || ph==='results') {
+    const next = ph==='lobby' ? 1 : Math.min(r+1, tot);
+    if (ph==='results' && r>=tot) {
+      html = `<button class="primary wide" onclick="act('finish')">Declare the Winner</button>
+              <button class="wide ghost" style="margin-top:8px" onclick="act('openRound',{round:${tot}})">Re-run Round ${tot}</button>`;
+    } else {
+      html = `<button class="primary wide" onclick="act('openRound',{round:${next}})">Open Round ${next} — ${A.baseShocks[next].name}</button>
+              <div class="tiny center" style="margin-top:8px">${A.meta.levers ? '40-minute window by default' : ''}</div>`;
+    }
+  } else if (ph==='decision') {
+    html = `<div class="tiny center" style="margin-bottom:9px">${sealed} of ${A.teams.length} delegations sealed</div>
+            <button class="primary wide" onclick="act('lockRound')">Lock the Sliders Now</button>`;
+  } else if (ph==='locked') {
+    html = `<div class="warnbox">Sliders are locked. Running the engine publishes results to every team and cannot be undone.</div>
+            <button class="primary wide" onclick="act('runEngine')">Run the Engine → Publish Round ${r}</button>`;
+  } else if (ph==='finished') {
+    html = `<div class="tiny center" style="padding:6px">The realm has spoken. Export the results below.</div>`;
+  }
+  P.innerHTML = html;
+}
+
+/* ---- teams table -------------------------------------------------------- */
+function renderTeams() {
+  $('#tcount').textContent = A.teams.length ? '· ' + A.teams.length : '';
+  $('#noteams').classList.toggle('hidden', A.teams.length > 0);
+  $('#ttable').style.display = A.teams.length ? '' : 'none';
+
+  const rank = {}; A.standings.forEach(s => rank[s.id] = s.rank);
+  const rows = A.teams.slice().sort((a,b)=>(rank[a.id]||99)-(rank[b.id]||99));
+
+  $('#tbody').innerHTML = rows.map(t => {
+    const d = t.decisions, s = t.state;
+    const status = t.submitted ? '<span class="pill live"><i class="dot"></i>Sealed</span>'
+                 : t.connected ? '<span class="pill">Working</span>'
+                 : '<span class="pill hot">Offline</span>';
+    return `<tr class="teamrow">
+      <td><b>${esc(t.name)}</b><div class="mini">rank ${rank[t.id]||'—'}</div></td>
+      <td class="code">${t.code}</td>
+      <td>${status}</td>
+      <td class="num">${d.rate}</td><td class="num">${d.tax}</td><td class="num">${d.tariff}</td>
+      <td class="num">${d.spend}</td><td class="num">${d.milShare}</td><td class="num">${d.draft}</td>
+      <td class="num">${fmt.n(s.gdp,1)}</td>
+      <td class="num">${fmt.n(s.treasury,0)}</td>
+      <td class="num ${s.debt>0?'down':''}">${fmt.n(s.debt,0)}</td>
+      <td class="num ${Math.abs(s.inflation-3)>2?'down':''}">${fmt.n(s.inflation,1)}</td>
+      <td class="num ${s.approval<40?'down':''}">${fmt.n(s.approval,0)}</td>
+      <td class="num">${fmt.n(s.food,0)}</td>
+      <td class="num">${fmt.n(s.readiness,0)}</td>
+      <td class="num"><b style="color:var(--sun-hot)">${fmt.n(t.score.composite,1)}</b></td>
+      <td><button class="sm ghost" onclick="editTeam('${t.id}')">Edit</button></td>
+    </tr>`;
+  }).join('');
+}
+
+/* ---- manual override dialog -------------------------------------------- */
+window.editTeam = (id) => {
+  const t = A.teams.find(x=>x.id===id); if (!t) return;
+  const L = A.meta.levers;
+  const num = (k,v,step) => `<label class="field"><span>${k}</span><input name="${k}" type="number" step="${step||1}" value="${v}"></label>`;
+  $('#editform').innerHTML = `
+    <h2 style="margin-top:0">${esc(t.name)} <span class="code" style="font-size:13px">${t.code}</span></h2>
+    <label class="field"><span>Team name</span><input name="name" value="${esc(t.name)}"></label>
+    <div class="tiny" style="margin:16px 0 8px">Set their sliders (if their device failed)</div>
+    <div class="shock-grid">
+      ${Object.entries(L).map(([k,l]) => num('d_'+k, t.decisions[k], l.step)).join('')}
+    </div>
+    <div class="tiny" style="margin:16px 0 8px">Override live metrics (fixes mistakes — logs a raven)</div>
+    <div class="shock-grid">
+      ${['gdp','treasury','debt','inflation','approval','food','fleet','readiness'].map(k=>num('s_'+k, t.state[k], .1)).join('')}
+    </div>
+    <div class="row" style="margin-top:20px;justify-content:flex-end">
+      <button value="cancel" class="ghost">Cancel</button>
+      <button value="remove" class="danger">Remove team</button>
+      <button value="save" class="primary">Save</button>
+    </div>`;
+  const dlg = $('#editdlg');
+  dlg.returnValue = '';
+  dlg.showModal();
+  dlg.onclose = async () => {
+    const f = $('#editform'), v = dlg.returnValue;
+    if (v === 'remove') { if (confirm('Remove '+t.name+'?')) await act('removeTeam',{teamId:id}); return; }
+    if (v !== 'save') return;
+    const fd = new FormData(f);
+    const decisions = {}, patch = {};
+    for (const k of Object.keys(L)) decisions[k] = Number(fd.get('d_'+k));
+    for (const k of ['gdp','treasury','debt','inflation','approval','food','fleet','readiness']) patch[k] = Number(fd.get('s_'+k));
+    await act('renameTeam', { teamId:id, name: fd.get('name') });
+    await act('overrideDecisions', { teamId:id, decisions });
+    await act('overrideState', { teamId:id, patch });
+    toast('Ledgers revised.');
+  };
+};
+
+/* ---- shocks ------------------------------------------------------------- */
+function renderShocks() {
+  $('#shocks').innerHTML = Object.entries(A.baseShocks).map(([r,s]) => {
+    const o = A.shockOverrides[r] || {};
+    const m = Object.assign({}, s, o);
+    const edited = Object.keys(o).length > 0;
+    return `<div class="lever" style="padding:12px 13px">
+      <div class="spread"><b class="serif">R${r} · ${esc(m.name)}</b>
+        ${edited?'<span class="pill gold">edited</span>':''}</div>
+      <div class="shock-grid" style="margin-top:9px">
+        ${[['growth','Growth','%'],['inflation','Prices','%'],['tradeMult','Trade ×',''],['food','Grain',''],['warCost','War levy','M']]
+          .map(([k,lab]) => `<label class="field" style="margin:0"><span>${lab}</span>
+             <input type="number" step="0.1" value="${m[k]}" data-r="${r}" data-k="${k}" class="shk"></label>`).join('')}
+      </div>
+      <div class="row" style="margin-top:9px">
+        <button class="sm" onclick="saveShock(${r})">Apply</button>
+        ${edited?`<button class="sm ghost" onclick="act('clearShock',{round:${r}})">Reset to script</button>`:''}
+      </div>
+    </div>`;
+  }).join('');
+}
+window.saveShock = (r) => {
+  const patch = {};
+  $$('.shk').filter(i=>i.dataset.r==r).forEach(i => patch[i.dataset.k] = Number(i.value));
+  act('setShock', { round:r, patch });
+  toast('Round '+r+' scenario adjusted.');
+};
+
+/* ---- quick events -------------------------------------------------------- */
+const QUICK = [
+  ['Iron Bank envoy', 'An envoy of the Iron Bank has landed at Sunspear. They are reviewing every ledger in the realm — debts will be called.'],
+  ['Bread riots', 'Bread riots in the shadow city. The smallfolk are at the granary gates.'],
+  ['Good harvest', 'Word from the river country: an unexpectedly generous harvest. Granaries fill.'],
+  ['Rival port undercuts', 'Rival ports have slashed their customs. Merchant captains are reconsidering their routes.'],
+  ['Five minutes remain', 'Five minutes remain in this decision window. Seal your instruments.'],
+];
+$('#quick').innerHTML = QUICK.map((q,i)=>`<button class="wide qbtn" style="margin-bottom:6px" onclick="act('news',{text:QUICK[${i}][1]})">${q[0]}<small>${q[1].slice(0,54)}…</small></button>`).join('');
+window.QUICK = QUICK;
+
+/* ---- misc wiring --------------------------------------------------------- */
+$('#addteams').onclick = () => {
+  const raw = $('#newteams').value.trim();
+  const names = raw ? raw.split(',').map(s=>s.trim()).filter(Boolean) : null;
+  act('createTeams', names ? { names } : { count: Number($('#newcount').value) });
+  $('#newteams').value = '';
+};
+$('#sendnews').onclick = () => { const t=$('#newstext').value.trim(); if(!t) return; act('news',{text:t}); $('#newstext').value=''; toast('Raven sent.'); };
+$('#pause').onclick = () => act(A.meta.paused ? 'resume' : 'pause');
+$('#csv').onclick  = () => location.href = '/api/export?token='+TOK;
+$('#json').onclick = () => location.href = '/api/export.json?token='+TOK;
+$('#reset').onclick = () => { if (confirm('Wipe every team, decision and result? This cannot be undone.')) act('resetGame'); };
+
+$('#restore').onclick = async () => {
+  const f = $('#restorefile').files[0];
+  if (!f) return toast('Choose a backup file first.', true);
+  if (!confirm('Replace the current game with this backup? Everything in play now is discarded.')) return;
+  try {
+    const snapshot = JSON.parse(await f.text());
+    const r = await post('/api/admin/restore', { token: TOK, snapshot });
+    toast('Restored — round ' + r.round + ', ' + r.teams + ' teams.');
+    await refresh();
+  } catch (e) { toast('Could not restore: ' + e.message, true); }
+};
+
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+/* ---- refresh ------------------------------------------------------------- */
+async function refresh() {
+  A = await api('/api/admin?token='+TOK);
+  const m = A.meta;
+  $('#m-round').textContent = m.round ? m.round+'/'+m.totalRounds : '—';
+  $('#m-sub').textContent = A.teams.length ? A.teams.filter(t=>t.submitted).length+'/'+A.teams.length : '—';
+  const pp = $('#phase-pill');
+  pp.textContent = PHASE_LABEL[m.phase]; 
+  pp.className = 'pill ' + (m.phase==='decision'?'live':m.phase==='locked'?'hot':m.phase==='finished'?'gold':'');
+  const c = $('#clock'); c.textContent = m.paused ? 'HELD' : fmt.clock(m.timeLeft);
+  c.className = 'clock' + (m.timeLeft!=null && m.timeLeft<60000 ? ' crit' : m.timeLeft!=null && m.timeLeft<300000 ? ' warn':'');
+  c.style.fontSize = '2.3rem';
+  $('#pause').textContent = m.paused ? 'Resume' : 'Hold';
+
+  const nudge = $('#backup-nudge');
+  if (m.phase === 'results' && A.teams.length) {
+    nudge.style.display = '';
+    nudge.innerHTML = 'Round ' + m.round + ' is in the books. Download a backup now — '
+      + 'if the host restarts, this file is how you carry on without losing the game.';
+  } else nudge.style.display = 'none';
+
+  renderSteps(); renderTeams(); renderShocks();
+  $('#news').innerHTML = m.news.map(n=>`<div class="news-item"><span class="when">${fmt.ago(n.at)} · R${n.round}</span>${esc(n.text)}</div>`).join('') || '<div class="faint">Nothing broadcast yet.</div>';
+}
+setInterval(()=>{ if(A && A.meta.timeLeft!=null && !A.meta.paused){ A.meta.timeLeft=Math.max(0,A.meta.timeLeft-1000);
+  const c=$('#clock'); c.textContent=fmt.clock(A.meta.timeLeft); } }, 1000);
+
+boot();
+</script></body></html>

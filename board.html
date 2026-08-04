@@ -1,0 +1,139 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Southern Ledger — Great Hall</title><link rel="stylesheet" href="style.css">
+<style>
+  body{overflow:hidden}
+  .hall{height:100vh;display:grid;grid-template-rows:auto 1fr auto;gap:0}
+  .top{display:flex;justify-content:space-between;align-items:center;padding:22px 40px;border-bottom:1px solid var(--line)}
+  .top h1{font-size:2.1rem;letter-spacing:.02em}
+  .top .sub{font-size:12px;letter-spacing:.28em;text-transform:uppercase;color:var(--sun)}
+  .bigclock{font-family:var(--mono);font-size:4.4rem;font-weight:700;line-height:1;letter-spacing:.02em}
+  .body{display:grid;grid-template-columns:1.7fr 1fr;gap:0;overflow:hidden}
+  .lb{padding:16px 40px;overflow:hidden}
+  .side{padding:22px 34px;border-left:1px solid var(--line);overflow:hidden;
+        background:linear-gradient(180deg,rgba(33,23,16,.5),transparent)}
+  .lrow{display:grid;grid-template-columns:64px 1fr 130px 108px 96px 96px;gap:14px;align-items:center;
+        padding:11px 16px;border-radius:11px;margin-bottom:7px;border:1px solid transparent;
+        transition:.6s cubic-bezier(.2,.8,.2,1)}
+  .lrow.head{padding:4px 16px;margin-bottom:9px}
+  .lrow.head span{font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--ink-faint)}
+  .lrow.t{background:linear-gradient(90deg,rgba(33,23,16,.9),rgba(22,16,10,.55));border-color:var(--line-soft)}
+  .lrow.t1{background:linear-gradient(90deg,rgba(232,161,60,.19),rgba(232,161,60,.02));border-color:#7a5c22}
+  .lrow.t2{background:linear-gradient(90deg,rgba(200,200,210,.11),transparent);border-color:#4a4a52}
+  .lrow.t3{background:linear-gradient(90deg,rgba(176,110,60,.13),transparent);border-color:#5e412a}
+  .pos{font-family:var(--serif);font-size:2.1rem;text-align:center;color:var(--ink-faint)}
+  .t1 .pos{color:var(--sun-hot)} .t2 .pos{color:#d5d5dd} .t3 .pos{color:#d09a6a}
+  .nm{font-family:var(--serif);font-size:1.5rem}
+  .sc{font-family:var(--mono);font-size:2.0rem;text-align:right;color:var(--sun-hot);font-weight:600}
+  .mt{font-family:var(--mono);font-size:1.12rem;text-align:right}
+  .ticker{border-top:1px solid var(--line);padding:14px 40px;display:flex;gap:14px;align-items:center;
+          background:linear-gradient(180deg,transparent,rgba(33,23,16,.7))}
+  .ticker .lbl{flex:none}
+  .tick-text{font-family:var(--serif);font-size:1.24rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .scenario{border-left:3px solid var(--sun);padding-left:16px;margin-bottom:22px}
+  .scenario h2{font-size:1.42rem;margin:5px 0 9px}
+  .scenario p{font-size:1.02rem;line-height:1.6;color:var(--ink-dim);margin:0}
+  .avg{display:grid;grid-template-columns:1fr 1fr;gap:11px;margin-top:20px}
+  .waiting{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;gap:16px;text-align:center}
+  .waiting svg{width:120px;height:120px;opacity:.85}
+  .join{font-family:var(--mono);font-size:1.5rem;color:var(--sun-hot);letter-spacing:.08em}
+</style></head><body>
+<div class="hall">
+  <div class="top">
+    <div>
+      <div class="sub">Axentia '26 · Economis · House Martell</div>
+      <h1 class="serif">The Southern Ledger</h1>
+    </div>
+    <div style="text-align:center">
+      <div class="tiny" id="phase">—</div>
+      <div class="bigclock" id="clock">—:—</div>
+    </div>
+    <div style="text-align:right">
+      <div class="tiny">Round</div>
+      <div class="bigclock" id="round">—</div>
+    </div>
+  </div>
+
+  <div class="body">
+    <div class="lb" id="lb"></div>
+    <div class="side">
+      <div class="scenario" id="scenario"></div>
+      <div class="tiny">Realm averages</div>
+      <div class="avg" id="avg"></div>
+    </div>
+  </div>
+
+  <div class="ticker">
+    <span class="pill gold lbl">Raven</span>
+    <div class="tick-text" id="tick">The council awaits its advisors.</div>
+  </div>
+</div>
+<script src="common.js"></script>
+<script>
+let B = null, tickIdx = 0;
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function render() {
+  const m = B.meta, S = B.standings;
+  $('#round').textContent = m.round ? m.round + '/' + m.totalRounds : '—';
+  $('#phase').textContent = PHASE_LABEL[m.phase] || '';
+  const c = $('#clock');
+  c.textContent = m.paused ? 'HELD' : (m.timeLeft != null ? fmt.clock(m.timeLeft) : '—:—');
+  c.className = 'bigclock' + (m.timeLeft!=null && m.timeLeft<60000 ? ' crit' : m.timeLeft!=null && m.timeLeft<300000 ? ' warn' : '');
+
+  /* scenario */
+  $('#scenario').innerHTML = m.shock
+    ? `<div class="tiny" style="color:var(--sun)">Round ${m.round} scenario</div>
+       <h2 class="serif">${esc(m.shock.name)}</h2><p>${esc(m.shock.headline)}</p>`
+    : `<div class="tiny" style="color:var(--sun)">Before the session</div>
+       <h2 class="serif">The Council Assembles</h2>
+       <p>Advisors take their seats. Each delegation manages the economy of the Southern Territory across three seasons — peace, scarcity, and war.</p>`;
+
+  /* leaderboard */
+  if (!S.length) {
+    $('#lb').innerHTML = `<div class="waiting">${SIGIL.replace('class="sigil"','style="width:120px;height:120px"')}
+      <div class="nm">Awaiting delegations</div>
+      <div class="dim">Teams join with the access code given to them by the Council.</div>
+      <div class="join" id="joinurl"></div></div>`;
+    const u = $('#joinurl'); if (u) u.textContent = location.origin;
+    return;
+  }
+  const showWar = m.round >= 3;
+  $('#lb').innerHTML =
+    `<div class="lrow head"><span></span><span>Delegation</span><span style="text-align:right">Score</span>
+      <span style="text-align:right">Output</span><span style="text-align:right">Approval</span>
+      <span style="text-align:right">${showWar?'Readiness':'Prices'}</span></div>` +
+    S.map(t => `
+      <div class="lrow t ${t.rank<=3?'t'+t.rank:''}">
+        <div class="pos">${t.rank}</div>
+        <div class="nm">${esc(t.name)} ${t.unrest?'<span class="pill hot" style="vertical-align:middle">unrest</span>':''}</div>
+        <div class="sc">${fmt.n(t.composite,1)}</div>
+        <div class="mt">${fmt.n(t.gdp,1)}</div>
+        <div class="mt ${t.approval<40?'down':''}">${fmt.n(t.approval,0)}</div>
+        <div class="mt">${showWar ? fmt.n(t.readiness,0) : fmt.pct(t.inflation)}</div>
+      </div>`).join('');
+
+  /* realm averages */
+  const avg = (k) => S.reduce((a,t)=>a+t[k],0)/S.length;
+  $('#avg').innerHTML = [
+    ['Output', fmt.n(avg('gdp'),1)], ['Inflation', fmt.pct(avg('inflation'))],
+    ['Approval', fmt.n(avg('approval'),0)], ['Treasury', fmt.gold(avg('treasury'))],
+  ].map(([k,v])=>`<div class="metric"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+}
+
+/* rotate the ticker through recent ravens */
+setInterval(() => {
+  if (!B || !B.meta.news.length) return;
+  tickIdx = (tickIdx + 1) % Math.min(6, B.meta.news.length);
+  const t = $('#tick');
+  t.style.opacity = 0;
+  setTimeout(() => { t.textContent = B.meta.news[tickIdx].text; t.style.opacity = 1; }, 320);
+}, 7000);
+$('#tick').style.transition = 'opacity .32s';
+
+setInterval(() => {
+  if (B && B.meta.timeLeft != null && !B.meta.paused) { B.meta.timeLeft = Math.max(0, B.meta.timeLeft-1000); render(); }
+}, 1000);
+
+poll(async () => { B = await api('/api/board'); if (B.meta.news[0] && tickIdx===0) $('#tick').textContent = B.meta.news[0].text; render(); }, 2000);
+</script></body></html>

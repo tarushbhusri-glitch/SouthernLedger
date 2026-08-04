@@ -1,0 +1,13 @@
+# Render Blueprint — free plan, no payment details required.
+# Deploy: push this folder to GitHub, then on Render:  New -> Blueprint -> pick the repo.
+services:
+  - type: web
+    name: southern-ledger
+    runtime: node
+    plan: free
+    buildCommand: ""          # nothing to install — the app has no dependencies
+    startCommand: npm start
+    healthCheckPath: /api/board
+    envVars:
+      - key: ADMIN_PASSWORD
+        sync: false           # set this in the Render dashboard; never committed to git
