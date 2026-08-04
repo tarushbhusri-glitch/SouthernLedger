@@ -288,7 +288,14 @@ const ACTIONS = {
     return { ok: true };
   },
 
-  resetGame() { const n = newGame(); n.teams = {}; game = n; return { ok: true }; },
+  resetGame() {
+    const keepAdmins = game.adminTokens;   // don't log the admin out of their own session
+    const n = newGame();
+    n.teams = {};
+    n.adminTokens = keepAdmins;
+    game = n;
+    return { ok: true };
+  },
 };
 
 function sanitizeShock(p) {
