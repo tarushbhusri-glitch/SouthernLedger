@@ -5,9 +5,11 @@ services:
     name: southern-ledger
     runtime: node
     plan: free
-    buildCommand: ""          # nothing to install — the app has no dependencies
+    buildCommand: npm install --omit=dev   # installs argon2 (password hashing), the only dependency
     startCommand: npm start
     healthCheckPath: /api/board
     envVars:
+      - key: ADMIN_PASSWORD_HASH
+        sync: false           # preferred: an argon2id hash from `node scripts/hash-password.js`
       - key: ADMIN_PASSWORD
-        sync: false           # set this in the Render dashboard; never committed to git
+        sync: false           # older option: plain password, hashed with argon2id at boot

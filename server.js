@@ -10,13 +10,19 @@
  *   GET  /                     join screen
  *   GET  /admin  /board        control room, projector
  *   POST /api/join             { code }              -> { token }
- *   GET  /api/player?token=    player state (polled)
- *   POST /api/decide           { token, decisions }
+ *   GET  /api/player           player state (polled)            [team token]
+ *   POST /api/decide           { decisions }                    [team token]
  *   POST /api/admin/login      { password }          -> { token }
- *   GET  /api/admin?token=     full game state (polled)
- *   POST /api/admin/act        { token, action, ... }
+ *   GET  /api/admin            full game state (polled)         [admin token]
+ *   POST /api/admin/act        { action, ... }                  [admin token]
+ *   POST /api/admin/restore    { snapshot }                     [admin token]
  *   GET  /api/board            public projector feed
- *   GET  /api/export?token=    results CSV
+ *   GET  /api/export           results CSV                      [admin token]
+ *   GET  /api/export.json      full backup                      [admin token]
+ *
+ * Tokens travel in the "Authorization: Bearer <token>" header (never in the
+ * URL, which ends up in logs). POST bodies may still carry { token } for older
+ * pages. Admin vs team role is checked on the server for every call.
  * ========================================================================== */
 
 const http = require('http');
@@ -27,6 +33,8 @@ const crypto = require('crypto');
 
 const E = require('./engine.js');
 const CONFIG = E.CONFIG;
+const SEC = require('./security.js');
+const AUTH = require('./auth.js');
 
 /* Port: CLI arg wins, then $PORT (every cloud host injects this), then 8080. */
 const PORT = Number(process.argv[2]) || Number(process.env.PORT) || 8080;
@@ -115,8 +123,50 @@ function shockFor(round) {
   return Object.assign({}, CONFIG.shocks[round] || CONFIG.shocks[1], game.shockOverrides[round] || {});
 }
 
+const own = (obj, k) => obj != null && typeof k === 'string' && Object.prototype.hasOwnProperty.call(obj, k);
+
+/* Constant-time lookup: every team is compared, no early exit. */
 function teamByToken(token) {
-  return Object.values(game.teams).find((t) => t.token === token) || null;
+  if (typeof token !== 'string' || !token || token.length > 256) return null;
+  let found = null;
+  for (const t of Object.values(game.teams)) {
+    if (SEC.safeEqual(String(t.token || ''), token) && !found) found = t;
+  }
+  return found;
+}
+
+function teamByCode(code) {
+  if (typeof code !== 'string' || !code || code.length > 32) return null;
+  let found = null;
+  for (const t of Object.values(game.teams)) {
+    if (SEC.safeEqual(String(t.code || ''), code) && !found) found = t;
+  }
+  return found;
+}
+
+function teamById(id) { return own(game.teams, id) ? game.teams[id] : null; }
+
+/* --- admin sessions: only a SHA-256 of each token is stored, with expiry -- */
+const ADMIN_TTL_MS = 12 * 3600 * 1000;
+const ADMIN_MAX_SESSIONS = 20;
+
+function newAdminSession() {
+  const token = crypto.randomBytes(32).toString('hex');
+  if (!game.adminTokens || typeof game.adminTokens !== 'object') game.adminTokens = {};
+  game.adminTokens[SEC.sha256Hex(token)] = Date.now();
+  const keys = Object.keys(game.adminTokens).sort((a, b) => game.adminTokens[a] - game.adminTokens[b]);
+  while (keys.length > ADMIN_MAX_SESSIONS) delete game.adminTokens[keys.shift()];
+  return token;
+}
+
+function adminAuth(token) {
+  if (typeof token !== 'string' || token.length < 32 || token.length > 256) return false;
+  const store = game.adminTokens || {};
+  const h = SEC.sha256Hex(token);
+  if (!own(store, h)) return false;
+  const at = Number(store[h]);
+  if (!Number.isFinite(at) || Date.now() - at > ADMIN_TTL_MS) { delete store[h]; return false; }
+  return true;
 }
 
 function ranked() {
@@ -172,9 +222,10 @@ const ACTIONS = {
 
   createTeams({ count, names }) {
     const list = Array.isArray(names) && names.length
-      ? names
+      ? names.slice(0, 40)
       : Array.from({ length: clampInt(count, 1, 40) }, (_, i) => 'Team ' + (i + 1));
     for (const raw of list) {
+      if (Object.keys(game.teams).length >= 200) break;
       const name = String(raw).trim().slice(0, 40);
       if (!name) continue;
       const id = crypto.randomBytes(4).toString('hex');
@@ -186,19 +237,19 @@ const ACTIONS = {
   },
 
   renameTeam({ teamId, name }) {
-    const t = game.teams[teamId]; if (!t) return { error: 'no such team' };
+    const t = teamById(teamId); if (!t) return { error: 'no such team' };
     t.name = String(name).trim().slice(0, 40) || t.name;
     return { ok: true };
   },
 
-  removeTeam({ teamId }) { delete game.teams[teamId]; return { ok: true }; },
+  removeTeam({ teamId }) { if (teamById(teamId)) delete game.teams[teamId]; return { ok: true }; },
 
   openRound({ round, minutes }) {
     const r = clampInt(round ?? game.round + 1, 1, CONFIG.game.rounds);
     game.round = r;
     game.phase = PHASES.DECISION;
     game.paused = false; game.pausedRemaining = null;
-    const mins = Number(minutes) > 0 ? Number(minutes) : CONFIG.game.decisionMinutes;
+    const mins = Number(minutes) > 0 ? Math.min(600, Number(minutes)) : CONFIG.game.decisionMinutes;
     game.roundEndsAt = Date.now() + mins * 60000;
     for (const t of Object.values(game.teams)) {
       t.submitted = false;
@@ -223,7 +274,7 @@ const ACTIONS = {
   },
 
   addTime({ minutes }) {
-    const ms = (Number(minutes) || 0) * 60000;
+    const ms = Math.max(-600, Math.min(600, Number(minutes) || 0)) * 60000;
     if (game.paused) game.pausedRemaining = Math.max(0, (game.pausedRemaining || 0) + ms);
     else if (game.roundEndsAt) game.roundEndsAt = Math.max(Date.now(), game.roundEndsAt + ms);
     return { ok: true };
@@ -265,10 +316,10 @@ const ACTIONS = {
 
   /* Manual override of a team's live metrics — for fixing mistakes. */
   overrideState({ teamId, patch }) {
-    const t = game.teams[teamId]; if (!t) return { error: 'no such team' };
+    const t = teamById(teamId); if (!t) return { error: 'no such team' };
     const allowed = ['gdp','treasury','debt','inflation','approval','food','fleet','readiness'];
     for (const k of allowed) {
-      if (patch && patch[k] !== undefined && Number.isFinite(Number(patch[k]))) t.state[k] = Number(patch[k]);
+      if (patch && typeof patch === 'object' && patch[k] !== undefined && Number.isFinite(Number(patch[k]))) t.state[k] = Number(patch[k]);
     }
     t.score = E.scoreState(t.state, game.round);
     pushNews('The Council has revised the ledgers of ' + t.name + '.');
@@ -277,7 +328,7 @@ const ACTIONS = {
 
   /* Set a team's sliders on their behalf (e.g. a device died). */
   overrideDecisions({ teamId, decisions }) {
-    const t = game.teams[teamId]; if (!t) return { error: 'no such team' };
+    const t = teamById(teamId); if (!t) return { error: 'no such team' };
     t.decisions = E.sanitizeDecisions(decisions, game.round || 1);
     t.submitted = true; t.everSubmitted = true;
     return { ok: true };
@@ -300,7 +351,7 @@ const ACTIONS = {
 
 function sanitizeShock(p) {
   const out = {};
-  if (!p) return out;
+  if (!p || typeof p !== 'object') return out;
   for (const k of ['growth', 'inflation', 'tradeMult', 'food', 'warCost']) {
     if (p[k] !== undefined && Number.isFinite(Number(p[k]))) out[k] = Number(p[k]);
   }
@@ -315,6 +366,114 @@ function randomCode() {
   const A = 'ACDEFGHJKLMNPQRTUVWXY34679';  // no ambiguous glyphs
   let s = ''; for (let i = 0; i < 5; i++) s += A[crypto.randomInt(A.length)];
   return s;
+}
+
+/* ==========================================================================
+ * RESTORE — rebuild a clean game from an uploaded backup. Everything in the
+ * file is treated as data: unknown keys are dropped, types and sizes checked,
+ * and admin sessions in the file are ignored.
+ * ======================================================================== */
+
+const STATE_KEYS = ['gdp', 'treasury', 'debt', 'inflation', 'approval', 'food', 'fleet', 'readiness'];
+const ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+const CODE_RE = /^[A-Z0-9]{3,12}$/;
+const TOKEN_RE = /^[a-f0-9]{16,128}$/;
+
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const num = (v, d = 0) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v) : d);
+
+function cleanNumbers(src, keys, fallback) {
+  const out = {};
+  for (const k of keys) out[k] = num(isObj(src) ? src[k] : undefined, fallback ? fallback[k] : 0);
+  return out;
+}
+
+function cleanTrail(arr) {
+  if (!Array.isArray(arr)) return [];
+  return arr.slice(0, 60).filter(isObj).map((r) => ({ label: String(r.label ?? '').slice(0, 120), value: num(r.value) }));
+}
+
+function cleanDetail(d) {
+  const out = {};
+  if (!isObj(d)) d = {};
+  for (const [k, v] of Object.entries(d)) {
+    if (k === 'trail') continue;
+    if (typeof v === 'number' && Number.isFinite(v) && ID_RE.test(k)) out[k] = v;
+  }
+  if (out.growth === undefined) out.growth = 0;
+  const t = isObj(d.trail) ? d.trail : {};
+  out.trail = { growth: cleanTrail(t.growth), inflation: cleanTrail(t.inflation),
+                approval: cleanTrail(t.approval), treasury: cleanTrail(t.treasury) };
+  return out;
+}
+
+function cleanScore(sc, state, round) {
+  const base = E.scoreState(state, round || 0);
+  if (!isObj(sc)) return base;
+  const pillars = cleanNumbers(sc.pillars, Object.keys(base.pillars), base.pillars);
+  const weights = cleanNumbers(sc.weights, Object.keys(base.weights), base.weights);
+  return Object.assign({}, base, { pillars, weights, composite: num(sc.composite, base.composite), unrest: !!sc.unrest });
+}
+
+function sanitizeRestoredGame(incoming) {
+  if (!isObj(incoming) || !isObj(incoming.teams)) return null;
+  const g = newGame();
+  const phases = Object.values(PHASES);
+  g.phase = phases.includes(incoming.phase) ? incoming.phase : PHASES.LOBBY;
+  g.round = Math.min(CONFIG.game.rounds, Math.max(0, Math.round(num(incoming.round, 0))));
+  g.roundEndsAt = incoming.roundEndsAt == null ? null : num(incoming.roundEndsAt, null);
+  g.paused = !!incoming.paused;
+  g.pausedRemaining = incoming.pausedRemaining == null ? null : Math.max(0, num(incoming.pausedRemaining, 0));
+  g.createdAt = num(incoming.createdAt, Date.now());
+
+  if (Array.isArray(incoming.news)) {
+    g.news = incoming.news.slice(0, 60).filter(isObj).map((n) => ({
+      id: ID_RE.test(String(n.id)) ? String(n.id) : crypto.randomBytes(4).toString('hex'),
+      round: Math.round(num(n.round, 0)), text: String(n.text ?? '').slice(0, 400), at: num(n.at, Date.now()),
+    }));
+  }
+  if (isObj(incoming.shockOverrides)) {
+    for (let r = 1; r <= CONFIG.game.rounds; r++) {
+      if (own(incoming.shockOverrides, String(r))) {
+        const sh = sanitizeShock(incoming.shockOverrides[r]);
+        if (Object.keys(sh).length) g.shockOverrides[r] = sh;
+      }
+    }
+  }
+
+  const usedCodes = new Set();
+  for (const [key, t] of Object.entries(incoming.teams).slice(0, 200)) {
+    if (!isObj(t)) continue;
+    const id = ID_RE.test(String(t.id)) ? String(t.id) : (ID_RE.test(key) ? key : crypto.randomBytes(4).toString('hex'));
+    if (own(g.teams, id)) continue;
+    let code = String(t.code ?? '').toUpperCase();
+    if (!CODE_RE.test(code) || usedCodes.has(code)) { do { code = randomCode(); } while (usedCodes.has(code)); }
+    usedCodes.add(code);
+    const team = newTeam(id, String(t.name ?? '').trim().slice(0, 40) || 'Team', code);
+    if (typeof t.token === 'string' && TOKEN_RE.test(t.token)) team.token = t.token;
+    team.state = cleanNumbers(t.state, STATE_KEYS, E.freshState());
+    team.decisions = E.sanitizeDecisions(t.decisions, g.round || 1);
+    team.submitted = !!t.submitted;
+    team.everSubmitted = !!t.everSubmitted;
+    team.notes = typeof t.notes === 'string' ? t.notes.slice(0, 4000) : '';
+    team.lastSeen = 0;
+    team.history = (Array.isArray(t.history) ? t.history.slice(0, 20) : []).filter(isObj).map((h) => {
+      const round = Math.min(CONFIG.game.rounds, Math.max(1, Math.round(num(h.round, 1))));
+      const closing = cleanNumbers(h.closing, STATE_KEYS, team.state);
+      return {
+        round,
+        decisions: E.sanitizeDecisions(h.decisions, round),
+        opening: cleanNumbers(h.opening, STATE_KEYS, E.freshState()),
+        closing,
+        detail: cleanDetail(h.detail),
+        score: cleanScore(h.score, closing, round),
+        autoFilled: !!h.autoFilled,
+      };
+    });
+    team.score = cleanScore(t.score, team.state, g.round);
+    g.teams[id] = team;
+  }
+  return g;
 }
 
 /* ==========================================================================
@@ -390,15 +549,14 @@ function exportCSV() {
   for (const t of Object.values(game.teams)) {
     for (const h of t.history) {
       const d = h.decisions, c = h.closing, x = h.detail, p = h.score.pillars;
-      rows.push([q(t.name), h.round, d.rate, d.tax, d.tariff, d.spend, d.milShare, d.draft,
+      rows.push([t.name, h.round, d.rate, d.tax, d.tariff, d.spend, d.milShare, d.draft,
         x.growth, c.gdp, c.treasury, c.debt, c.inflation, c.approval, c.food, c.fleet, c.readiness,
         x.titheRevenue, x.customsRevenue, x.interest,
         p.growth, p.approval, p.fiscal, p.inflation, p.readiness,
-        h.score.composite, h.score.unrest ? 1 : 0, h.autoFilled ? 1 : 0].join(','));
+        h.score.composite, h.score.unrest ? 1 : 0, h.autoFilled ? 1 : 0].map(SEC.csvCell).join(','));
     }
   }
   return rows.join('\n');
-  function q(s) { return '"' + String(s).replace(/"/g, '""') + '"'; }
 }
 
 /* ==========================================================================
@@ -408,17 +566,69 @@ function exportCSV() {
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
 
-function send(res, code, body, type) {
-  res.writeHead(code, { 'Content-Type': type || 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+function send(res, code, body, type, extra) {
+  res.writeHead(code, Object.assign({ 'Content-Type': type || 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+    SEC.SECURITY_HEADERS, extra || {}));
   res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
 }
 
-function readBody(req) {
+function tooMany(res, retryAfter) {
+  return send(res, 429, { error: 'Too many requests — wait a moment and try again.' }, null, { 'Retry-After': String(retryAfter) });
+}
+
+/* Body reader with a hard size cap. Resolves { ok, body } or { ok:false, status }. */
+const BODY_LIMIT = 64 * 1024;          // every normal call
+const RESTORE_LIMIT = 4 * 1024 * 1024; // a backup file
+function readBody(req, limit = BODY_LIMIT) {
   return new Promise((resolve) => {
-    let d = ''; req.on('data', (c) => { d += c; if (d.length > 1e6) req.destroy(); });
-    req.on('end', () => { try { resolve(JSON.parse(d || '{}')); } catch { resolve({}); } });
+    const declared = Number(req.headers['content-length']);
+    if (Number.isFinite(declared) && declared > limit) { req.resume(); return resolve({ ok: false, status: 413 }); }
+    const chunks = []; let size = 0, done = false;
+    req.on('data', (c) => {
+      if (done) return;
+      size += c.length;
+      if (size > limit) { done = true; chunks.length = 0; req.resume(); return resolve({ ok: false, status: 413 }); }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (done) return; done = true;
+      let body = {};
+      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { body = {}; }
+      if (!isObj(body)) body = {};
+      resolve({ ok: true, body });
+    });
+    req.on('error', () => { if (!done) { done = true; resolve({ ok: false, status: 400 }); } });
   });
 }
+
+/* Token from "Authorization: Bearer <tok>", else (POST only) from the JSON body. */
+function bearer(req) {
+  const h = req.headers.authorization;
+  if (typeof h === 'string') {
+    const m = /^Bearer\s+([A-Za-z0-9._~-]{1,256})$/.exec(h.trim());
+    if (m) return m[1];
+  }
+  return null;
+}
+function tokenFrom(req, body) {
+  return bearer(req) || (body && typeof body.token === 'string' ? body.token : null);
+}
+
+/* --- rate limits (in memory; this app runs as a single instance) --------- */
+const TRUST_PROXY = SEC.trustProxy();
+const LIMITS = {
+  // every request, per IP. Generous: a whole venue may share one Wi-Fi IP and
+  // every screen polls every 1.5–2 s. Tune with RATE_LIMIT_PER_MIN.
+  general: SEC.createLimiter({ windowMs: 60000, max: Number(process.env.RATE_LIMIT_PER_MIN) || 3000 }),
+  // heavy admin calls (backup download/restore, CSV), per IP
+  heavy: SEC.createLimiter({ windowMs: 10 * 60000, max: 60 }),
+  // wrong admin passwords: per IP, and across all IPs (X-Forwarded-For can be forged)
+  loginIp: SEC.createFailureLimiter({ windowMs: 15 * 60000, max: 8 }),
+  loginAll: SEC.createFailureLimiter({ windowMs: 15 * 60000, max: 200, baseBlockMs: 60000 }),
+  // wrong team access codes: per IP (venue NAT shares one IP, so not too tight), and global
+  joinIp: SEC.createFailureLimiter({ windowMs: 15 * 60000, max: 40 }),
+  joinAll: SEC.createFailureLimiter({ windowMs: 15 * 60000, max: 1000, baseBlockMs: 60000 }),
+};
 
 /* The four screens plus their two assets. Only these names are ever served over
  * HTTP — server.js, engine.js and config.js can never be fetched. */
@@ -444,11 +654,21 @@ function serveFile(res, file) {
   send(res, 200, fs.readFileSync(p), MIME[path.extname(p)] || 'application/octet-stream');
 }
 
+/* A full backup. Admin session hashes are never written into it. */
+function backupJSON() {
+  const { adminTokens, ...rest } = game;   // eslint-disable-line no-unused-vars
+  return JSON.stringify({ config: CONFIG, game: rest }, null, 2);
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
+  const ip = SEC.clientIp(req, TRUST_PROXY);
 
   try {
+    const g = LIMITS.general.hit(ip);
+    if (!g.ok) return tooMany(res, g.retryAfter);
+
     /* --- pages ------------------------------------------------------- */
     if (req.method === 'GET' && (p === '/' || p === '/index.html')) return serveFile(res, 'index.html');
     if (req.method === 'GET' && (p === '/play' || p === '/player')) return serveFile(res, 'player.html');
@@ -458,23 +678,30 @@ const server = http.createServer(async (req, res) => {
 
     /* --- player API --------------------------------------------------- */
     if (p === '/api/join' && req.method === 'POST') {
-      const { code } = await readBody(req);
-      const t = Object.values(game.teams).find((x) => x.code === String(code || '').trim().toUpperCase());
-      if (!t) return send(res, 404, { error: 'That access code is not on the Council rolls.' });
+      const a = LIMITS.joinIp.check(ip), b = LIMITS.joinAll.check('*');
+      if (!a.ok || !b.ok) return tooMany(res, Math.max(a.retryAfter, b.retryAfter));
+      const rb = await readBody(req); if (!rb.ok) return send(res, rb.status, { error: 'bad request' });
+      const code = typeof rb.body.code === 'string' ? rb.body.code.trim().toUpperCase().slice(0, 32) : '';
+      const t = teamByCode(code);
+      if (!t) {
+        LIMITS.joinIp.fail(ip); LIMITS.joinAll.fail('*');
+        return send(res, 404, { error: 'That access code is not on the Council rolls.' });
+      }
       t.connected = true; t.lastSeen = Date.now(); save();
       return send(res, 200, { token: t.token, name: t.name });
     }
 
     if (p === '/api/player' && req.method === 'GET') {
-      const t = teamByToken(url.searchParams.get('token'));
+      const t = teamByToken(bearer(req));
       if (!t) return send(res, 401, { error: 'session expired' });
       t.lastSeen = Date.now();
       return send(res, 200, playerView(t));
     }
 
     if (p === '/api/decide' && req.method === 'POST') {
-      const b = await readBody(req);
-      const t = teamByToken(b.token);
+      const rb = await readBody(req); if (!rb.ok) return send(res, rb.status, { error: 'request too large' });
+      const b = rb.body;
+      const t = teamByToken(tokenFrom(req, b));
       if (!t) return send(res, 401, { error: 'session expired' });
       if (game.phase !== PHASES.DECISION) return send(res, 409, { error: 'The decision window is closed.' });
       t.decisions = E.sanitizeDecisions(b.decisions, game.round);
@@ -489,68 +716,76 @@ const server = http.createServer(async (req, res) => {
 
     /* --- admin -------------------------------------------------------- */
     if (p === '/api/admin/login' && req.method === 'POST') {
-      const { password } = await readBody(req);
-      if (String(password) !== CONFIG.game.adminPassword) return send(res, 401, { error: 'wrong password' });
-      const token = crypto.randomBytes(16).toString('hex');
-      game.adminTokens[token] = Date.now(); save();
+      const a = LIMITS.loginIp.check(ip), b = LIMITS.loginAll.check('*');
+      if (!a.ok || !b.ok) return tooMany(res, Math.max(a.retryAfter, b.retryAfter));
+      const rb = await readBody(req); if (!rb.ok) return send(res, rb.status, { error: 'bad request' });
+      const ok = await AUTH.verifyAdmin(rb.body.password);
+      if (!ok) {
+        LIMITS.loginIp.fail(ip); LIMITS.loginAll.fail('*');
+        return send(res, 401, { error: 'wrong password' });
+      }
+      LIMITS.loginIp.succeed(ip);
+      const token = newAdminSession(); save();
       return send(res, 200, { token });
     }
 
-    const adminAuth = (tok) => !!game.adminTokens[tok];
-
     if (p === '/api/admin' && req.method === 'GET') {
-      if (!adminAuth(url.searchParams.get('token'))) return send(res, 401, { error: 'unauthorised' });
+      if (!adminAuth(bearer(req))) return send(res, 401, { error: 'unauthorised' });
       return send(res, 200, adminView());
     }
 
     if (p === '/api/admin/act' && req.method === 'POST') {
-      const b = await readBody(req);
-      if (!adminAuth(b.token)) return send(res, 401, { error: 'unauthorised' });
-      const fn = ACTIONS[b.action];
-      if (!fn) return send(res, 400, { error: 'unknown action: ' + b.action });
-      const out = fn(b) || { ok: true };
+      const rb = await readBody(req); if (!rb.ok) return send(res, rb.status, { error: 'request too large' });
+      const b = rb.body;
+      if (!adminAuth(tokenFrom(req, b))) return send(res, 401, { error: 'unauthorised' });
+      const action = typeof b.action === 'string' ? b.action : '';
+      if (!own(ACTIONS, action)) return send(res, 400, { error: 'unknown action' });
+      const out = ACTIONS[action](b) || { ok: true };
       save();
       return send(res, out.error ? 400 : 200, out);
     }
 
     if (p === '/api/export' && req.method === 'GET') {
-      if (!adminAuth(url.searchParams.get('token'))) return send(res, 401, 'unauthorised', 'text/plain');
-      res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': 'attachment; filename="southern-ledger-results.csv"' });
-      return res.end(exportCSV());
+      if (!adminAuth(bearer(req))) return send(res, 401, 'unauthorised', 'text/plain');
+      const h = LIMITS.heavy.hit(ip); if (!h.ok) return tooMany(res, h.retryAfter);
+      return send(res, 200, exportCSV(), 'text/csv; charset=utf-8',
+        { 'Content-Disposition': 'attachment; filename="southern-ledger-results.csv"' });
     }
 
     if (p === '/api/admin/restore' && req.method === 'POST') {
-      const b = await readBody(req);
-      if (!adminAuth(b.token)) return send(res, 401, { error: 'unauthorised' });
+      const pre = bearer(req);
+      if (pre && !adminAuth(pre)) return send(res, 401, { error: 'unauthorised' });
+      const h = LIMITS.heavy.hit(ip); if (!h.ok) return tooMany(res, h.retryAfter);
+      const rb = await readBody(req, RESTORE_LIMIT); if (!rb.ok) return send(res, rb.status, { error: 'That backup file is too large.' });
+      const b = rb.body;
+      if (!adminAuth(tokenFrom(req, b))) return send(res, 401, { error: 'unauthorised' });
       /* Accept either a raw game object or a full export ({config, game}). */
-      const incoming = b.game && b.game.teams ? b.game : (b.snapshot && b.snapshot.game) || b.snapshot;
-      if (!incoming || typeof incoming !== 'object' || !incoming.teams)
-        return send(res, 400, { error: 'That file is not a Southern Ledger backup.' });
-      const keepAdmins = game.adminTokens;
-      game = incoming;
-      game.adminTokens = Object.assign({}, keepAdmins, game.adminTokens || {});
+      const incoming = isObj(b.game) && b.game.teams ? b.game : (isObj(b.snapshot) && isObj(b.snapshot.game) ? b.snapshot.game : b.snapshot);
+      const clean = sanitizeRestoredGame(incoming);
+      if (!clean) return send(res, 400, { error: 'That file is not a Southern Ledger backup.' });
+      clean.adminTokens = game.adminTokens || {};   // keep current admin sessions; ignore any in the file
+      game = clean;
       pushNews('The Council has restored the ledgers from the archive.');
       saveNow();
       return send(res, 200, { ok: true, round: game.round, teams: Object.keys(game.teams).length });
     }
 
     if (p === '/api/export.json' && req.method === 'GET') {
-      if (!adminAuth(url.searchParams.get('token'))) return send(res, 401, { error: 'unauthorised' });
-      res.writeHead(200, { 'Content-Type': 'application/json',
-        'Content-Disposition': 'attachment; filename="southern-ledger-results.json"' });
-      return res.end(JSON.stringify({ config: CONFIG, game }, null, 2));
+      if (!adminAuth(bearer(req))) return send(res, 401, { error: 'unauthorised' });
+      const h = LIMITS.heavy.hit(ip); if (!h.ok) return tooMany(res, h.retryAfter);
+      return send(res, 200, backupJSON(), 'application/json; charset=utf-8',
+        { 'Content-Disposition': 'attachment; filename="southern-ledger-results.json"' });
     }
 
     send(res, 404, { error: 'not found' });
   } catch (err) {
     console.error(err);
-    send(res, 500, { error: err.message });
+    if (!res.headersSent) send(res, 500, { error: 'server error' });
   }
 });
 
 /* --- auto-lock when the timer expires ---------------------------------- */
-setInterval(() => {
+const autoLock = setInterval(() => {
   if (game.phase === PHASES.DECISION && !game.paused && game.roundEndsAt && Date.now() >= game.roundEndsAt) {
     game.phase = PHASES.LOCKED;
     game.roundEndsAt = null;
@@ -558,13 +793,7 @@ setInterval(() => {
     save();
   }
 }, 1000);
-
-for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => { console.log('\n  Saving game state…'); saveNow(); process.exit(0); });
-}
-process.on('exit', saveNow);
-
-load();
+autoLock.unref();
 
 function lanIPs() {
   const out = [];
@@ -574,32 +803,61 @@ function lanIPs() {
   return out;
 }
 
-const missing = ['index.html', 'player.html', 'admin.html', 'board.html', 'style.css', 'common.js']
-  .filter((f) => !resolveAsset(f));
+load();
+if (!game.adminTokens || typeof game.adminTokens !== 'object' || Array.isArray(game.adminTokens)) game.adminTokens = {};
+/* Older saves kept raw admin tokens; only SHA-256 hashes (64 hex) are valid now. */
+for (const k of Object.keys(game.adminTokens)) if (!/^[a-f0-9]{64}$/.test(k)) delete game.adminTokens[k];
 
-server.listen(PORT, () => {
-  const ips = lanIPs();
-  console.log('');
-  console.log('  ══════════════════════════════════════════════════════');
-  console.log('   THE SOUTHERN LEDGER  ·  Axentia \'26  ·  House Martell');
-  console.log('  ══════════════════════════════════════════════════════');
-  console.log('');
-  console.log('   Players   http://localhost:' + PORT + '/');
-  console.log('   Admin     http://localhost:' + PORT + '/admin      (password: ' + CONFIG.game.adminPassword + ')');
-  console.log('   Projector http://localhost:' + PORT + '/board');
-  console.log('');
-  if (ips.length) {
-    console.log('   On the venue Wi-Fi, teams should open:');
-    for (const ip of ips) console.log('     ->  http://' + ip + ':' + PORT + '/');
-  } else {
-    console.log('   No LAN address found — connect this machine to the venue Wi-Fi.');
+async function start(port = PORT) {
+  const admin = await AUTH.initAdmin();
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => { console.log('\n  Saving game state…'); saveNow(); process.exit(0); });
   }
-  console.log('');
-  if (missing.length) {
-    console.log('   !! MISSING PAGE FILES: ' + missing.join(', '));
-    console.log('   !! Put them either in a public/ folder or next to server.js.');
+  process.on('exit', saveNow);
+
+  const missing = ['index.html', 'player.html', 'admin.html', 'board.html', 'style.css', 'common.js']
+    .filter((f) => !resolveAsset(f));
+
+  return new Promise((resolve) => server.listen(port, () => {
+    port = server.address().port;
+    const ips = lanIPs();
+    const pwNote = admin.source === 'hash' ? 'from ADMIN_PASSWORD_HASH'
+      : admin.source === 'plain' ? 'from ADMIN_PASSWORD (hashed with argon2id at boot)'
+      : admin.source === 'generated' ? 'generated for this run: ' + admin.generated
+      : 'NOT SET — admin login disabled';
     console.log('');
-  }
-  console.log('   State auto-saves to game-state.json (delete it to wipe the game)');
-  console.log('');
-});
+    console.log('  ══════════════════════════════════════════════════════');
+    console.log('   THE SOUTHERN LEDGER  ·  Axentia \'26  ·  House Martell');
+    console.log('  ══════════════════════════════════════════════════════');
+    console.log('');
+    console.log('   Players   http://localhost:' + port + '/');
+    console.log('   Admin     http://localhost:' + port + '/admin      (password ' + pwNote + ')');
+    console.log('   Projector http://localhost:' + port + '/board');
+    console.log('');
+    if (admin.source === 'generated') {
+      console.log('   No ADMIN_PASSWORD_HASH / ADMIN_PASSWORD set, so a one-off password was made.');
+      console.log('   It changes on every restart — set ADMIN_PASSWORD_HASH for a fixed one.');
+      console.log('');
+    }
+    if (ips.length) {
+      console.log('   On the venue Wi-Fi, teams should open:');
+      for (const ip of ips) console.log('     ->  http://' + ip + ':' + port + '/');
+    } else {
+      console.log('   No LAN address found — connect this machine to the venue Wi-Fi.');
+    }
+    console.log('');
+    if (missing.length) {
+      console.log('   !! MISSING PAGE FILES: ' + missing.join(', '));
+      console.log('   !! Put them either in a public/ folder or next to server.js.');
+      console.log('');
+    }
+    console.log('   State auto-saves to game-state.json (delete it to wipe the game)');
+    console.log('');
+    resolve(server);
+  }));
+}
+
+if (require.main === module) start();
+
+module.exports = { server, start, LIMITS, sanitizeRestoredGame, exportCSV, backupJSON,
+  _game: () => game, _setGame: (g) => { game = g; } };

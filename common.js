@@ -3,14 +3,37 @@ const $  = (s, r=document) => r.querySelector(s);
 const $$ = (s, r=document) => [...r.querySelectorAll(s)];
 const el = (t, cls, txt) => { const e=document.createElement(t); if(cls)e.className=cls; if(txt!=null)e.textContent=txt; return e; };
 
+/* The page's session token travels in the Authorization header, never in the URL. */
+let AUTH_TOKEN = null;
+function setAuthToken(t) { AUTH_TOKEN = t || null; }
+function authHeaders(extra) {
+  const h = Object.assign({}, extra || {});
+  if (AUTH_TOKEN) h['Authorization'] = 'Bearer ' + AUTH_TOKEN;
+  return h;
+}
+
 async function api(path, opts={}) {
-  const r = await fetch(path, Object.assign({ headers:{'Content-Type':'application/json'} }, opts));
+  const r = await fetch(path, Object.assign({}, opts, { headers: authHeaders({'Content-Type':'application/json'}) }));
   const ct = r.headers.get('content-type')||'';
   const body = ct.includes('json') ? await r.json() : await r.text();
   if (!r.ok) throw new Error((body && body.error) || ('HTTP '+r.status));
   return body;
 }
 const post = (p, data) => api(p, { method:'POST', body: JSON.stringify(data) });
+
+/* Download a file from an authenticated endpoint without putting the token in a link. */
+async function download(path, filename) {
+  const r = await fetch(path, { headers: authHeaders() });
+  if (!r.ok) throw new Error(r.status === 429 ? 'Too many downloads — wait a minute.' : 'HTTP ' + r.status);
+  const blob = await r.blob();
+  const href = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = href; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 10000);
+}
+
+/* Escape text before it goes into innerHTML. */
+const escHTML = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 let toastTimer;
 function toast(msg, isErr) {
@@ -60,7 +83,7 @@ const SIGIL = `<svg class="sigil" viewBox="0 0 48 48" fill="none" xmlns="http://
 
 function masthead(title, sub, rightHTML) {
   return `<div class="masthead">
-    <div class="brand">${SIGIL}<div><h1>${title}</h1><div class="sub">${sub}</div></div></div>
+    <div class="brand">${SIGIL}<div><h1>${escHTML(title)}</h1><div class="sub">${escHTML(sub)}</div></div></div>
     <div class="row wrap-r" id="mast-right">${rightHTML||''}</div>
   </div>`;
 }

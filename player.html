@@ -64,6 +64,7 @@
 <script>
 const token = localStorage.getItem('sl_token');
 if (!token) location.href = '/';
+setAuthToken(token);
 
 let V = null;              // latest server view
 let dirty = false;         // local slider changes not yet pushed
@@ -110,7 +111,7 @@ function renderRaven() {
       <p>Take your seat. The first ledger opens when the Council calls the session to order.</p>`;
     return;
   }
-  $('#raven').innerHTML = `<div class="tiny">Round ${m.round} · ${m.shock.name}</div><p>${esc(m.shock.headline)}</p>`;
+  $('#raven').innerHTML = `<div class="tiny">Round ${esc(m.round)} · ${esc(m.shock.name)}</div><p>${esc(m.shock.headline)}</p>`;
 }
 
 function renderMetrics() {
@@ -211,7 +212,7 @@ function renderResults() {
 
   const trailBlock = (title, rows, unit) => `
     <div><div class="tiny" style="margin-bottom:7px">${title}</div><div class="trail">
-      ${rows.map(r => `<div class="t-row"><span>${r.label}</span>
+      ${rows.map(r => `<div class="t-row"><span>${esc(r.label)}</span>
         <span class="${r.value>0?'up':'down'}">${fmt.signed(r.value,2)}${unit}</span></div>`).join('') || '<div class="faint">no material effects</div>'}
     </div></div>`;
 
@@ -220,8 +221,8 @@ function renderResults() {
 
   card.innerHTML = `
     <div class="card-head">
-      <h2>${isFinal ? 'The Final Reckoning' : 'Round ' + R.round + ' — The Accounts'}</h2>
-      <span class="pill gold">Rank ${V.team.rank} of ${V.team.totalTeams}</span>
+      <h2>${isFinal ? 'The Final Reckoning' : 'Round ' + esc(R.round) + ' — The Accounts'}</h2>
+      <span class="pill gold">Rank ${esc(V.team.rank)} of ${esc(V.team.totalTeams)}</span>
     </div>
 
     <div class="spread" style="margin-bottom:18px">
@@ -267,7 +268,7 @@ function renderStandings() {
   card.style.display = '';
   $('#standings').innerHTML = V.standings.map(s => `
     <tr class="${s.name===V.team.name?'rank-me':''}">
-      <td style="width:34px" class="mono faint">${s.rank}</td>
+      <td style="width:34px" class="mono faint">${esc(s.rank)}</td>
       <td>${esc(s.name)}</td>
       <td class="num">${fmt.n(s.composite,1)}</td>
     </tr>`).join('');
@@ -279,7 +280,7 @@ function renderNews() {
     : '<div class="faint">No word from the realm yet.</div>';
 }
 
-const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc = escHTML;
 
 /* ---- sync -------------------------------------------------------------- */
 let pushTimer = null, lastPhase = null;
@@ -287,7 +288,7 @@ function queuePush(submit) {
   clearTimeout(pushTimer);
   pushTimer = setTimeout(async () => {
     try {
-      await post('/api/decide', { token, decisions: localDecisions, notes: $('#notes').value, submit: !!submit });
+      await post('/api/decide', { decisions: localDecisions, notes: $('#notes').value, submit: !!submit });
       dirty = false;
       if (submit) toast('Sealed and delivered to the Council.');
     } catch (e) { if (submit) toast(e.message, true); }
@@ -298,7 +299,7 @@ $('#submit').onclick = () => queuePush(true);
 $('#notes').addEventListener('input', () => { dirty = true; queuePush(false); });
 
 async function refresh() {
-  const v = await api('/api/player?token=' + encodeURIComponent(token));
+  const v = await api('/api/player');
   const phaseChanged = lastPhase !== v.meta.phase;
   V = v;
   if (!localDecisions || phaseChanged) localDecisions = Object.assign({}, v.team.decisions);

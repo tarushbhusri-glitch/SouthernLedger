@@ -127,20 +127,21 @@
 <script src="common.js"></script>
 <script>
 let TOK = localStorage.getItem('sl_admin') || null;
+setAuthToken(TOK);
 let A = null, lastClock = null;
 
 /* ---- auth -------------------------------------------------------------- */
 $('#lf').onsubmit = async e => {
   e.preventDefault();
   try { const r = await post('/api/admin/login', { password: $('#pw').value });
-        TOK = r.token; localStorage.setItem('sl_admin', TOK); start(); }
+        TOK = r.token; setAuthToken(TOK); localStorage.setItem('sl_admin', TOK); start(); }
   catch { $('#lerr').textContent = 'Not recognised by the Council.'; }
 };
-async function boot(){ if(!TOK) return; try { await api('/api/admin?token='+TOK); start(); } catch { TOK=null; localStorage.removeItem('sl_admin'); } }
+async function boot(){ if(!TOK) return; try { await api('/api/admin'); start(); } catch { TOK=null; setAuthToken(null); localStorage.removeItem('sl_admin'); } }
 function start(){ $('#gate').classList.add('hidden'); $('#app').classList.remove('hidden'); poll(refresh, 1500); }
 
 async function act(action, payload={}) {
-  try { await post('/api/admin/act', Object.assign({ token: TOK, action }, payload)); await refresh(); }
+  try { await post('/api/admin/act', Object.assign({}, payload, { action })); await refresh(); }
   catch (e) { toast(e.message, true); }
 }
 window.act = act;
@@ -209,7 +210,7 @@ function renderTeams() {
                  : '<span class="pill hot">Offline</span>';
     return `<tr class="teamrow">
       <td><b>${esc(t.name)}</b><div class="mini">rank ${rank[t.id]||'—'}</div></td>
-      <td class="code">${t.code}</td>
+      <td class="code">${esc(t.code)}</td>
       <td>${status}</td>
       <td class="num">${d.rate}</td><td class="num">${d.tax}</td><td class="num">${d.tariff}</td>
       <td class="num">${d.spend}</td><td class="num">${d.milShare}</td><td class="num">${d.draft}</td>
@@ -221,7 +222,7 @@ function renderTeams() {
       <td class="num">${fmt.n(s.food,0)}</td>
       <td class="num">${fmt.n(s.readiness,0)}</td>
       <td class="num"><b style="color:var(--sun-hot)">${fmt.n(t.score.composite,1)}</b></td>
-      <td><button class="sm ghost" onclick="editTeam('${t.id}')">Edit</button></td>
+      <td><button class="sm ghost" data-edit="${esc(t.id)}">Edit</button></td>
     </tr>`;
   }).join('');
 }
@@ -230,9 +231,9 @@ function renderTeams() {
 window.editTeam = (id) => {
   const t = A.teams.find(x=>x.id===id); if (!t) return;
   const L = A.meta.levers;
-  const num = (k,v,step) => `<label class="field"><span>${k}</span><input name="${k}" type="number" step="${step||1}" value="${v}"></label>`;
+  const num = (k,v,step) => `<label class="field"><span>${esc(k)}</span><input name="${esc(k)}" type="number" step="${step||1}" value="${esc(v)}"></label>`;
   $('#editform').innerHTML = `
-    <h2 style="margin-top:0">${esc(t.name)} <span class="code" style="font-size:13px">${t.code}</span></h2>
+    <h2 style="margin-top:0">${esc(t.name)} <span class="code" style="font-size:13px">${esc(t.code)}</span></h2>
     <label class="field"><span>Team name</span><input name="name" value="${esc(t.name)}"></label>
     <div class="tiny" style="margin:16px 0 8px">Set their sliders (if their device failed)</div>
     <div class="shock-grid">
@@ -277,11 +278,11 @@ function renderShocks() {
       <div class="shock-grid" style="margin-top:9px">
         ${[['growth','Growth','%'],['inflation','Prices','%'],['tradeMult','Trade ×',''],['food','Grain',''],['warCost','War levy','M']]
           .map(([k,lab]) => `<label class="field" style="margin:0"><span>${lab}</span>
-             <input type="number" step="0.1" value="${m[k]}" data-r="${r}" data-k="${k}" class="shk"></label>`).join('')}
+             <input type="number" step="0.1" value="${esc(m[k])}" data-r="${esc(r)}" data-k="${k}" class="shk"></label>`).join('')}
       </div>
       <div class="row" style="margin-top:9px">
-        <button class="sm" onclick="saveShock(${r})">Apply</button>
-        ${edited?`<button class="sm ghost" onclick="act('clearShock',{round:${r}})">Reset to script</button>`:''}
+        <button class="sm" onclick="saveShock(${Number(r)})">Apply</button>
+        ${edited?`<button class="sm ghost" onclick="act('clearShock',{round:${Number(r)}})">Reset to script</button>`:''}
       </div>
     </div>`;
   }).join('');
@@ -313,8 +314,9 @@ $('#addteams').onclick = () => {
 };
 $('#sendnews').onclick = () => { const t=$('#newstext').value.trim(); if(!t) return; act('news',{text:t}); $('#newstext').value=''; toast('Raven sent.'); };
 $('#pause').onclick = () => act(A.meta.paused ? 'resume' : 'pause');
-$('#csv').onclick  = () => location.href = '/api/export?token='+TOK;
-$('#json').onclick = () => location.href = '/api/export.json?token='+TOK;
+$('#csv').onclick  = () => download('/api/export', 'southern-ledger-results.csv').catch(e => toast(e.message, true));
+$('#json').onclick = () => download('/api/export.json', 'southern-ledger-results.json').catch(e => toast(e.message, true));
+$('#tbody').addEventListener('click', e => { const b = e.target.closest('[data-edit]'); if (b) editTeam(b.dataset.edit); });
 $('#reset').onclick = () => { if (confirm('Wipe every team, decision and result? This cannot be undone.')) act('resetGame'); };
 
 $('#restore').onclick = async () => {
@@ -323,17 +325,17 @@ $('#restore').onclick = async () => {
   if (!confirm('Replace the current game with this backup? Everything in play now is discarded.')) return;
   try {
     const snapshot = JSON.parse(await f.text());
-    const r = await post('/api/admin/restore', { token: TOK, snapshot });
+    const r = await post('/api/admin/restore', { snapshot });
     toast('Restored — round ' + r.round + ', ' + r.teams + ' teams.');
     await refresh();
   } catch (e) { toast('Could not restore: ' + e.message, true); }
 };
 
-const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc = escHTML;
 
 /* ---- refresh ------------------------------------------------------------- */
 async function refresh() {
-  A = await api('/api/admin?token='+TOK);
+  A = await api('/api/admin');
   const m = A.meta;
   $('#m-round').textContent = m.round ? m.round+'/'+m.totalRounds : '—';
   $('#m-sub').textContent = A.teams.length ? A.teams.filter(t=>t.submitted).length+'/'+A.teams.length : '—';
