@@ -4,6 +4,15 @@
   "private": true,
   "description": "The Southern Ledger — macroeconomic strategy simulation for Axentia '26",
   "main": "server.js",
-  "scripts": { "start": "node server.js" },
-  "engines": { "node": ">=16" }
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test",
+    "hash-password": "node scripts/hash-password.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "argon2": "^0.45.3"
+  }
 }

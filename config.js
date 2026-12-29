@@ -14,8 +14,9 @@ const CONFIG = {
     realm: 'The Southern Territory — House Martell of Sunspear',
     rounds: 3,
     decisionMinutes: 40,
-    /* Override in production with the ADMIN_PASSWORD environment variable. */
-    adminPassword: process.env.ADMIN_PASSWORD || 'sunspear',
+    /* The admin password is NOT configured here. Set ADMIN_PASSWORD_HASH (an
+     * argon2id hash, see scripts/hash-password.js) or ADMIN_PASSWORD in the
+     * host's environment. See auth.js. */
   },
 
   /* --- Starting conditions (Round 1 opening balance sheet) --------------- */

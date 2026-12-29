@@ -25,11 +25,16 @@ You need one URL every team can open. Two stages: GitHub, then Render.
 
 1. Go to **[dashboard.render.com](https://dashboard.render.com)** and sign up (free, no card).
 2. Click **New → Blueprint**, connect GitHub, and pick your `southern-ledger` repo.
-3. Render reads `render.yaml` and configures itself. It asks for one value:
+3. Render reads `render.yaml` and configures itself. It asks for the admin password —
+   fill in **one** of these (leave the other blank):
 
    | Key | Value |
    |---|---|
-   | `ADMIN_PASSWORD` | *something only you know* |
+   | `ADMIN_PASSWORD_HASH` | **preferred** — an argon2id hash of your password (see *Admin password* below) |
+   | `ADMIN_PASSWORD` | *something only you know* — still works; the server hashes it with argon2id at start-up |
+
+   There is no built-in default password any more. If you set neither, the server makes up a
+   one-off password at start-up and prints it in Render's **Logs** tab (it changes on every restart).
 
 4. Click **Apply**. First deploy takes 2–3 minutes.
 
@@ -73,7 +78,8 @@ game was destroyed mid-event and restored, and round 3 played through to a norma
 > the paid plan buys you here.
 
 > **No internet at the venue?** Install Node from [nodejs.org](https://nodejs.org), open a
-> terminal in this folder, run `npm start`, and teams on the same Wi-Fi open the
+> terminal in this folder, run `npm install` once (while you still have internet — it fetches
+> the password-hashing library), then `npm start`, and teams on the same Wi-Fi open the
 > `http://192.168.x.x:8080` address it prints.
 
 ---
@@ -159,6 +165,54 @@ is no single dominant strategy to find.
 
 ---
 
+## Security settings
+
+### Admin password (argon2id)
+
+The admin password is never stored or compared in plain text: the server keeps only an
+argon2id hash. To make a hash for `ADMIN_PASSWORD_HASH`:
+
+```
+npm install
+node scripts/hash-password.js      # type the password; input is hidden
+```
+
+Paste the printed `$argon2id$...` line into Render → *Environment* → `ADMIN_PASSWORD_HASH`,
+then delete `ADMIN_PASSWORD` there. The old default password that used to be in `config.js`
+no longer works anywhere.
+
+If an existing Render service was created before this change and its Build Command is empty,
+set it to `npm install --omit=dev` (Settings → Build & Deploy) so the hashing library is
+installed; without it the server logs a warning and admin login stays disabled.
+
+### What the server enforces
+
+- **Roles are checked on the server.** Admin calls need an admin session; player calls need
+  that team's own session and can only change that team. Sessions travel in the
+  `Authorization` header, never in the address bar; the CSV/JSON downloads are fetched with
+  the header too, so no token ends up in a link or a log. Admin sessions expire after 12 hours.
+- **Rate limits** (per IP, in memory): 8 wrong admin passwords → lockout that doubles up to
+  15 minutes; 40 wrong team codes per 15 minutes; a general cap of 3,000 requests a minute
+  (generous because a whole venue may share one Wi-Fi address); downloads/restores 60 per
+  10 minutes. Over the limit you get `429` with `Retry-After`.
+- **Backups** contain no password and no admin sessions. A restored file is checked field by
+  field; anything unexpected is dropped.
+- **Exports**: team names that start with `=`, `+`, `-`, `@` are prefixed with `'` in the CSV
+  so a spreadsheet never runs them as a formula.
+
+### Optional environment variables
+
+| Key | Default | What it does |
+|---|---|---|
+| `ADMIN_PASSWORD_HASH` | — | argon2id hash of the admin password (preferred) |
+| `ADMIN_PASSWORD` | — | plain admin password, hashed at start-up (fallback) |
+| `TRUST_PROXY` | `true` on Render, else `false` | read the client IP from `X-Forwarded-For` (only behind a proxy that sets it) |
+| `RATE_LIMIT_PER_MIN` | `3000` | general requests per minute per IP |
+
+Run the tests with `npm test`.
+
+---
+
 ## Tuning
 
 Every coefficient lives in **`config.js`**, commented and grouped. Change a number, press
@@ -170,9 +224,13 @@ severity), `scoring.weights` (pillar weights).
 ## Files
 
 ```
-server.js    web server, game state, admin actions   (no dependencies)
+server.js    web server, game state, admin actions
+auth.js      admin password handling (argon2id)
+security.js  rate limits, headers, CSV safety, constant-time compare
 engine.js    the economic model — pure functions
 config.js    every tunable number
+scripts/     hash-password.js — makes an ADMIN_PASSWORD_HASH value
+test/        automated tests (npm test)
 public/      the four screens: join, player, admin, projector
 render.yaml  tells Render how to run it — you never edit this
 ```
